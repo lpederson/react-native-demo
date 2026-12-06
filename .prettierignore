@@ -1,0 +1,12 @@
+# Dependencies and build output
+node_modules/
+vendor/
+android/app/build/
+android/app/.cxx/
+android/.gradle/
+android/build/
+ios/Pods/
+ios/build/
+
+# Files generated and managed by Xcode
+*.xcassets/
