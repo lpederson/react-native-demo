@@ -117,4 +117,5 @@ npm run dev                                   # http://localhost:8787
 - **Profile** (👤 on the dashboard): your name, your account, and light, dark or system appearance.
 - Changes made offline are queued on the phone and sent when it reconnects.
 - Lists from before sign-in have no owner; give them to your account with `/admin/claim` (see the worker README). The old Node server's data is kept in `server/data/`.
-- Tests: `npm test` here; `npm test` in `worker/` for the server.
+- Tests: `npm test` here; `npm test` in `worker/` for the server. `npm run test:coverage` adds a coverage report (`coverage/lcov-report/index.html`) and fails if coverage drops below 80% (statements, branches, functions or lines; set in `jest.config.js`).
+- CI (GitHub Actions) runs these on every push to main and on pull requests. Each run's summary page shows a coverage table, and the full report is attached as the `coverage-report` artifact.

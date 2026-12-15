@@ -1,0 +1,582 @@
+/**
+ * The Lists screen end to end, with a fake signed-in user and store: the
+ * real overview, list, sharing, history and trip views and the navigation
+ * between them.
+ */
+import React from 'react';
+import { ActivityIndicator, Alert, BackHandler } from 'react-native';
+import ReactTestRenderer from 'react-test-renderer';
+
+import { ApiError } from '../src/auth/api';
+import { SERVERS } from '../src/grocery/config';
+import type {
+  GroceryItem,
+  GroceryList,
+  HistoryRecord,
+  Person,
+} from '../src/grocery/core/types';
+import ListsScreen from '../src/screens/ListsScreen';
+
+const me: Person = { id: 'me', name: 'Luke' };
+const sam: Person = { id: 'sam', name: 'Sam' };
+const alex: Person = { id: 'alex', name: 'Alex' };
+const bo: Person = { id: 'bo', name: '' };
+
+const item = (name: string, extra: Partial<GroceryItem> = {}): GroceryItem => ({
+  id: name,
+  name,
+  source: 'text',
+  addedBy: sam,
+  addedAt: 1,
+  ...extra,
+});
+
+const trip = (id: string, shopper: Person, names: string[]): HistoryRecord => ({
+  id,
+  shopper,
+  startedAt: 1000,
+  finishedAt: 2000,
+  items: names.map(name => ({
+    id: name,
+    name,
+    addedBy: sam,
+    addedAt: 1,
+    checkedOffBy: shopper,
+    checkedOffAt: 1500,
+  })),
+});
+
+const costco = (extra: Partial<GroceryList> = {}): GroceryList => ({
+  id: 'costco',
+  name: 'Costco',
+  ownerId: me.id,
+  members: [me, sam],
+  invites: [{ id: 'i1', hint: 'a•••@example.com', by: me, at: 1 }],
+  items: [
+    item('milk'),
+    item('eggs', { checkedOff: { tripId: 'other', by: sam, at: 5 } }),
+  ],
+  history: [trip('t1', me, ['bread', 'butter'])],
+  ...extra,
+});
+
+const party = (): GroceryList => ({
+  id: 'party',
+  name: 'Party',
+  ownerId: sam.id,
+  members: [sam, me, alex, bo],
+  invites: [],
+  items: [],
+  history: [trip('t2', sam, ['chips'])],
+});
+
+function makeStore(extra: Record<string, unknown> = {}) {
+  return {
+    client: { dispatch: jest.fn() },
+    server: SERVERS.local,
+    person: me,
+    loaded: true,
+    connected: true,
+    pendingCount: 0,
+    lists: [costco(), party()],
+    activeTrips: {} as Record<string, { id: string; startedAt: number }>,
+    setActiveTrip: jest.fn(),
+    createList: jest.fn((): string | null => 'costco'),
+    renameList: jest.fn(),
+    deleteList: jest.fn(),
+    leaveList: jest.fn(),
+    removeMember: jest.fn(),
+    revokeInvite: jest.fn(),
+    invite: jest.fn(async () => ({ joined: true })),
+    deleteTrip: jest.fn(),
+    deleteTripItems: jest.fn(),
+    moveList: jest.fn(),
+    sortListsByName: jest.fn(),
+    ...extra,
+  };
+}
+
+let mockStore = makeStore();
+const signedIn = {
+  token: 'token',
+  user: me,
+  contactHint: 'l•••@example.com',
+};
+let mockAuth: Record<string, unknown> = {};
+
+jest.mock('../src/auth/AuthContext', () => ({
+  useAuth: () => mockAuth,
+}));
+jest.mock('../src/grocery/useGroceryStore', () => ({
+  useGroceryStore: () => mockStore,
+}));
+
+// Hardware Back: the handler added last runs first, as on Android.
+type BackPress = Parameters<typeof BackHandler.addEventListener>[1];
+const backHandlers: BackPress[] = [];
+jest
+  .spyOn(BackHandler, 'addEventListener')
+  .mockImplementation((_event, handler) => {
+    backHandlers.push(handler);
+    return {
+      remove: () => {
+        backHandlers.splice(backHandlers.indexOf(handler), 1);
+      },
+    };
+  });
+// Confirms every dialog.
+const alert = jest
+  .spyOn(Alert, 'alert')
+  .mockImplementation((_title, _message, buttons) =>
+    buttons?.find(button => button.style === 'destructive')?.onPress?.(),
+  );
+
+type Renderer = ReactTestRenderer.ReactTestRenderer;
+type Node = ReactTestRenderer.ReactTestInstance;
+const act = (run: () => unknown) =>
+  ReactTestRenderer.act(async () => {
+    await run();
+  });
+
+const textOf = (node: Node) => {
+  const { children } = node.props;
+  return Array.isArray(children) ? children.join('') : children;
+};
+const hasText = (app: Renderer, text: string | RegExp) =>
+  app.root.findAll(node => {
+    const value = textOf(node);
+    return (
+      typeof value === 'string' &&
+      (typeof text === 'string' ? value === text : text.test(value))
+    );
+  }).length > 0;
+/** The pressable showing `text`. */
+const button = (app: Renderer, text: string) =>
+  app.root.find(
+    node =>
+      typeof node.props.onPress === 'function' &&
+      node.findAll(child => textOf(child) === text).length > 0,
+  );
+const byLabel = (app: Renderer, label: string) =>
+  app.root.find(
+    node =>
+      node.props.accessibilityLabel === label &&
+      (node.props.onPress || node.props.onChangeText),
+  );
+const field = (app: Renderer, label: string) =>
+  app.root.find(
+    node => node.props.accessibilityLabel === label && node.props.onChangeText,
+  );
+const title = (app: Renderer) => {
+  const input = app.root.findAll(
+    node =>
+      node.props.accessibilityLabel === 'List name' && node.props.onChangeText,
+  );
+  return input.length ? input[0].props.value : null;
+};
+async function type(app: Renderer, label: string, text: string) {
+  const input = field(app, label);
+  await act(() => input.props.onChangeText(text));
+  await act(() => field(app, label).props.onEndEditing?.());
+}
+const press = (app: Renderer, text: string) =>
+  act(() => button(app, text).props.onPress());
+const longPress = (app: Renderer, text: string) =>
+  act(() =>
+    app.root
+      .find(
+        node =>
+          typeof node.props.onLongPress === 'function' &&
+          node.findAll(child => textOf(child) === text).length > 0,
+      )
+      .props.onLongPress(),
+  );
+const pressBack = () =>
+  act(() => {
+    for (const handler of [...backHandlers].reverse()) {
+      if ((handler as () => boolean | null | undefined)()) {
+        return;
+      }
+    }
+  });
+
+async function render() {
+  const onBack = jest.fn();
+  let app!: Renderer;
+  await act(() => {
+    app = ReactTestRenderer.create(<ListsScreen onBack={onBack} />);
+  });
+  const rerender = () => act(() => app.update(<ListsScreen onBack={onBack} />));
+  return { app, onBack, rerender };
+}
+
+beforeEach(() => {
+  mockStore = makeStore();
+  mockAuth = {
+    server: SERVERS.local,
+    loading: false,
+    session: signedIn,
+    setName: jest.fn(),
+    sessionEnded: jest.fn(),
+  };
+  alert.mockClear();
+});
+
+test('asks for a sign-in and then a name before showing lists', async () => {
+  mockAuth = { ...mockAuth, loading: true, session: null };
+  const { app, onBack, rerender } = await render();
+  expect(app.root.findAllByType(ActivityIndicator)).toHaveLength(1);
+
+  mockAuth = { ...mockAuth, loading: false };
+  await rerender();
+  expect(hasText(app, 'Sign in')).toBe(true);
+
+  mockAuth = {
+    ...mockAuth,
+    session: { ...signedIn, user: { id: 'me', name: '' } },
+  };
+  await rerender();
+  expect(field(app, 'Your name')).toBeTruthy();
+
+  await press(app, '‹ Dashboard');
+  expect(onBack).toHaveBeenCalled();
+  await act(() => app.unmount());
+});
+
+test('the overview shows each list, who it is shared with and the connection', async () => {
+  mockStore = makeStore({ activeTrips: { costco: { id: 'x', startedAt: 1 } } });
+  const { app, rerender } = await render();
+  expect(hasText(app, '1 to buy · You are shopping')).toBe(true);
+  expect(hasText(app, 'Nothing to buy')).toBe(true);
+  expect(hasText(app, 'Shared with Sam')).toBe(true);
+  expect(hasText(app, 'Shared with Sam, Alex and 1 more')).toBe(true);
+  expect(hasText(app, /· Live$/)).toBe(true);
+
+  mockStore = makeStore({ connected: false, pendingCount: 2 });
+  await rerender();
+  expect(hasText(app, /Offline · 2 changes waiting$/)).toBe(true);
+  mockStore = makeStore({ connected: false, pendingCount: 1 });
+  await rerender();
+  expect(hasText(app, /Offline · 1 change waiting$/)).toBe(true);
+  mockStore = makeStore({ connected: false });
+  await rerender();
+  expect(hasText(app, /· Offline$/)).toBe(true);
+
+  mockStore = makeStore({ loaded: false });
+  await rerender();
+  expect(app.root.findAllByType(ActivityIndicator)).toHaveLength(1);
+
+  mockStore = makeStore({ lists: [] });
+  await rerender();
+  expect(hasText(app, 'No lists yet. Name one below to get started.')).toBe(
+    true,
+  );
+  // Nothing to edit, and no history.
+  expect(hasText(app, 'Edit')).toBe(false);
+  expect(hasText(app, 'History')).toBe(false);
+  await act(() => app.unmount());
+});
+
+test('creating a list opens it', async () => {
+  const { app } = await render();
+  // A blank name does nothing.
+  await act(() => field(app, 'New list name').props.onSubmitEditing());
+  expect(mockStore.createList).not.toHaveBeenCalled();
+
+  await act(() => field(app, 'New list name').props.onChangeText('Costco'));
+  await press(app, 'Create');
+  expect(mockStore.createList).toHaveBeenCalledWith('Costco');
+  expect(title(app)).toBe('Costco');
+  await act(() => app.unmount());
+});
+
+test('a list that cannot be created stays on the overview', async () => {
+  mockStore = makeStore({ createList: jest.fn(() => null) });
+  const { app } = await render();
+  await act(() => field(app, 'New list name').props.onChangeText('x'));
+  await press(app, 'Create');
+  expect(title(app)).toBeNull();
+  await act(() => app.unmount());
+});
+
+test('edit mode renames, reorders, deletes and leaves lists', async () => {
+  const { app, onBack } = await render();
+  await press(app, 'Edit');
+  // History is hidden while editing.
+  expect(hasText(app, 'History')).toBe(false);
+
+  await type(app, 'Name of Costco', 'Costco run');
+  expect(mockStore.renameList).toHaveBeenCalledWith('costco', 'Costco run');
+  await act(() => byLabel(app, 'Move Costco down').props.onPress());
+  expect(mockStore.moveList).toHaveBeenCalledWith('costco', 1);
+  await act(() => byLabel(app, 'Move Party up').props.onPress());
+  expect(mockStore.moveList).toHaveBeenCalledWith('party', -1);
+  await press(app, 'Sort A–Z');
+  expect(mockStore.sortListsByName).toHaveBeenCalled();
+
+  // The owner deletes; anyone else leaves. Both ask first.
+  await act(() => byLabel(app, 'Delete Costco').props.onPress());
+  expect(mockStore.deleteList).toHaveBeenCalledWith('costco');
+  await act(() => byLabel(app, 'Leave Party').props.onPress());
+  expect(mockStore.leaveList).toHaveBeenCalledWith('party');
+  expect(alert).toHaveBeenCalledTimes(2);
+
+  // Back leaves edit mode first, then the screen.
+  await pressBack();
+  expect(hasText(app, 'Edit')).toBe(true);
+  await press(app, 'Edit');
+  await press(app, 'Done');
+  expect(hasText(app, 'Edit')).toBe(true);
+  await pressBack();
+  expect(onBack).toHaveBeenCalled();
+  await act(() => app.unmount());
+});
+
+test('a list: rename it, add, rename and delete items, and go shopping', async () => {
+  const { app, rerender } = await render();
+  await press(app, 'Costco');
+  expect(title(app)).toBe('Costco');
+  await type(app, 'List name', 'Costco run');
+  expect(mockStore.renameList).toHaveBeenCalledWith('costco', 'Costco run');
+
+  const addBox = app.root.find(
+    node =>
+      node.props.placeholder === 'Add items, separated by commas' &&
+      node.props.onChangeText,
+  );
+  await act(() => addBox.props.onChangeText('bananas, apples'));
+  await press(app, 'Add');
+  expect(mockStore.client.dispatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: 'addItems',
+      listId: 'costco',
+      items: [
+        expect.objectContaining({ name: 'bananas' }),
+        expect.objectContaining({ name: 'apples' }),
+      ],
+    }),
+  );
+
+  await press(app, 'milk');
+  await type(app, 'Name of milk', 'oat milk');
+  expect(mockStore.client.dispatch).toHaveBeenLastCalledWith({
+    type: 'renameItem',
+    listId: 'costco',
+    id: 'milk',
+    name: 'oat milk',
+  });
+
+  await longPress(app, 'milk');
+  await press(app, 'Delete');
+  expect(mockStore.client.dispatch).toHaveBeenLastCalledWith({
+    type: 'deleteItem',
+    listId: 'costco',
+    id: 'milk',
+  });
+
+  await press(app, 'Start shopping');
+  expect(mockStore.setActiveTrip).toHaveBeenCalledWith('costco', {
+    id: expect.any(String),
+    startedAt: expect.any(Number),
+  });
+
+  // Shopping: eggs are in this trip's cart.
+  const shopTrip = { id: 'other', startedAt: 1 };
+  mockStore = makeStore({ activeTrips: { costco: shopTrip } });
+  await rerender();
+  await press(app, 'milk');
+  expect(mockStore.client.dispatch).toHaveBeenLastCalledWith({
+    type: 'checkOff',
+    listId: 'costco',
+    id: 'milk',
+    tripId: 'other',
+    by: me,
+  });
+  await press(app, 'eggs');
+  expect(mockStore.client.dispatch).toHaveBeenLastCalledWith({
+    type: 'uncheck',
+    listId: 'costco',
+    id: 'eggs',
+    tripId: 'other',
+  });
+  await press(app, 'Done shopping');
+  expect(mockStore.client.dispatch).toHaveBeenLastCalledWith({
+    type: 'finishTrip',
+    listId: 'costco',
+    trip: shopTrip,
+    by: me,
+  });
+  expect(mockStore.setActiveTrip).toHaveBeenCalledWith('costco', null);
+
+  await pressBack();
+  expect(title(app)).toBeNull();
+  expect(hasText(app, 'Nothing to buy')).toBe(true);
+  await act(() => app.unmount());
+});
+
+test('sharing: invite, cancel an invite, remove someone', async () => {
+  const { app, rerender } = await render();
+  await press(app, 'Costco');
+  await press(app, 'Share');
+  expect(hasText(app, 'Sharing')).toBe(true);
+  expect(hasText(app, 'Luke (you)')).toBe(true);
+  expect(hasText(app, 'Owner')).toBe(true);
+  // Only someone who is not the owner can leave.
+  expect(hasText(app, 'Leave list')).toBe(false);
+
+  await act(() => byLabel(app, 'Remove Sam').props.onPress());
+  expect(mockStore.removeMember).toHaveBeenCalledWith('costco', 'sam');
+  await act(() =>
+    byLabel(app, 'Cancel invite for a•••@example.com').props.onPress(),
+  );
+  expect(mockStore.revokeInvite).toHaveBeenCalledWith('costco', 'i1');
+
+  const invite = async (contact: string) => {
+    await act(() =>
+      field(app, 'Email or phone number to invite').props.onChangeText(contact),
+    );
+    await press(app, 'Invite');
+  };
+  await invite(' sam@example.com ');
+  expect(mockStore.invite).toHaveBeenCalledWith('costco', 'sam@example.com');
+  expect(hasText(app, 'Added. They can see the list now.')).toBe(true);
+
+  mockStore.invite.mockResolvedValueOnce({ joined: false });
+  await invite('new@example.com');
+  expect(hasText(app, /^Invited\. The list appears/)).toBe(true);
+
+  mockStore.invite.mockRejectedValueOnce(new ApiError(400, 'Not an address'));
+  await invite('nope');
+  expect(hasText(app, 'Not an address')).toBe(true);
+
+  mockStore.invite.mockRejectedValueOnce(new Error('network'));
+  await invite('x@example.com');
+  expect(hasText(app, 'Could not send invite.')).toBe(true);
+  // Submitting a blank address does nothing.
+  await act(() =>
+    field(app, 'Email or phone number to invite').props.onChangeText(' '),
+  );
+  await act(() =>
+    field(app, 'Email or phone number to invite').props.onSubmitEditing(),
+  );
+  expect(mockStore.invite).toHaveBeenCalledTimes(4);
+
+  mockStore = makeStore({ connected: false });
+  await rerender();
+  expect(hasText(app, 'Inviting needs a connection.')).toBe(true);
+
+  await press(app, '‹ Costco');
+  expect(title(app)).toBe('Costco');
+  await act(() => app.unmount());
+});
+
+test('someone else’s list can be left from its sharing page', async () => {
+  const { app } = await render();
+  await press(app, 'Party');
+  await press(app, 'Share');
+  expect(hasText(app, 'Remove')).toBe(false);
+  expect(hasText(app, 'Invited by Luke · not signed in yet')).toBe(false);
+  await press(app, 'Leave list');
+  expect(mockStore.leaveList).toHaveBeenCalledWith('party');
+  await act(() => app.unmount());
+});
+
+test('a list’s history opens trips, which the owner can delete', async () => {
+  const { app, rerender } = await render();
+  await press(app, 'Costco');
+  await press(app, 'History');
+  expect(hasText(app, 'History')).toBe(true);
+
+  const card = app.root.find(
+    node =>
+      node.props.accessibilityHint === 'Shows every item from this trip' &&
+      node.props.onPress,
+  );
+  await act(() => card.props.onPress());
+  expect(hasText(app, 'Trip')).toBe(true);
+
+  await longPress(app, 'bread');
+  await press(app, 'Delete');
+  expect(mockStore.deleteTripItems).toHaveBeenCalledWith('costco', 't1', [
+    'bread',
+  ]);
+  await press(app, 'Delete trip');
+  expect(mockStore.deleteTrip).toHaveBeenCalledWith('costco', 't1');
+
+  // Once the trip is gone, back to the history...
+  mockStore = makeStore({
+    lists: [costco({ history: [] }), party()],
+  });
+  await rerender();
+  expect(hasText(app, 'History')).toBe(true);
+  expect(hasText(app, 'Trip')).toBe(false);
+
+  // ...and once the list is gone, back to the overview.
+  mockStore = makeStore({ lists: [party()] });
+  await rerender();
+  expect(hasText(app, 'Party')).toBe(true);
+  expect(title(app)).toBeNull();
+  await act(() => app.unmount());
+});
+
+test('Back walks from a trip to the history, the list and the overview', async () => {
+  const { app } = await render();
+  await press(app, 'Costco');
+  await press(app, 'History');
+  await act(() =>
+    app.root
+      .find(
+        node =>
+          node.props.accessibilityHint === 'Shows every item from this trip' &&
+          node.props.onPress,
+      )
+      .props.onPress(),
+  );
+  await pressBack();
+  expect(hasText(app, 'Trip')).toBe(false);
+  expect(hasText(app, 'History')).toBe(true);
+  await pressBack();
+  expect(title(app)).toBe('Costco');
+  await pressBack();
+  expect(title(app)).toBeNull();
+  await act(() => app.unmount());
+});
+
+test('every list’s history, from the overview', async () => {
+  const { app, rerender } = await render();
+  await press(app, 'History');
+  const cards = () =>
+    app.root.findAll(
+      node =>
+        node.props.accessibilityHint === 'Shows every item from this trip' &&
+        node.props.onPress,
+    );
+  expect(cards()).toHaveLength(2);
+
+  // Sam's trip on Sam's list: Luke can look but not delete.
+  const openSamsTrip = () =>
+    act(() =>
+      cards()
+        .find(card =>
+          String(card.props.accessibilityLabel).startsWith('Party'),
+        )!
+        .props.onPress(),
+    );
+  await openSamsTrip();
+  expect(hasText(app, 'Trip')).toBe(true);
+  expect(hasText(app, 'Delete trip')).toBe(false);
+  await pressBack();
+  expect(cards()).toHaveLength(2);
+
+  // A trip deleted while open goes back to every list's history.
+  await openSamsTrip();
+  mockStore = makeStore({
+    lists: [costco(), { ...party(), history: [] }],
+  });
+  await rerender();
+  expect(cards()).toHaveLength(1);
+
+  await pressBack();
+  expect(hasText(app, 'Edit')).toBe(true);
+  await act(() => app.unmount());
+});

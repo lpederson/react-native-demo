@@ -5,4 +5,12 @@ module.exports = {
   transformIgnorePatterns: [
     'node_modules/(?!((jest-)?react-native|@react-native(-community)?|@react-native-async-storage)/)',
   ],
+
+  // Coverage (npm run test:coverage). Every source file counts, tested or not.
+  collectCoverageFrom: ['App.tsx', 'src/**/*.{ts,tsx}', '!**/*.d.ts'],
+  coverageReporters: ['text-summary', 'lcov', 'json-summary'],
+  // CI fails if coverage of the whole app drops below 80%.
+  coverageThreshold: {
+    global: { statements: 80, branches: 80, functions: 80, lines: 80 },
+  },
 };
