@@ -71,7 +71,7 @@ jobs:
             echo "Download \`android-$VERSION_NAME\` below and install the APK on a phone."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: android-${{ env.VERSION_NAME }}
           path: dist/
