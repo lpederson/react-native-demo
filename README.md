@@ -96,6 +96,39 @@ To learn more about React Native, take a look at the following resources:
 - [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
 - [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
 
+# Android builds
+
+The **Android build** workflow (GitHub Actions) makes a release APK to install on a phone. Start it from the Actions tab with **Run workflow**, or push a version tag:
+
+```sh
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+The files are attached to the run as `android-<version>` for 30 days. The version code is the run number, so each build installs over the last; the version name comes from the tag, or is `1.0.<run>`.
+
+## Release key (once)
+
+Until the release key is set up, builds are signed with the debug key: they install fine, but Google Play will not take them. To set it up:
+
+1. Create the key, somewhere outside this repo, and choose a strong password:
+
+   ```sh
+   keytool -genkeypair -v -storetype PKCS12 -keystore lists-release.keystore \
+     -alias lists -keyalg RSA -keysize 2048 -validity 10000
+   ```
+
+2. **Back up the keystore file and its password** (a password manager is a good place). If they are lost, the app on Google Play can no longer be updated, unless Play App Signing is on and Google resets the upload key.
+3. Add four repository secrets (GitHub → Settings → Secrets and variables → Actions):
+
+   | Secret | Value |
+   |---|---|
+   | `ANDROID_KEYSTORE_BASE64` | output of `base64 -i lists-release.keystore` |
+   | `ANDROID_KEYSTORE_PASSWORD` | the keystore password |
+   | `ANDROID_KEY_ALIAS` | `lists` |
+   | `ANDROID_KEY_PASSWORD` | the key password (with PKCS12, the same as the keystore password) |
+
+To sign release builds on your own machine too, put `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` in `~/.gradle/gradle.properties` (never in this repo).
+
 # Shared lists
 
 The **Lists** card on the dashboard opens your lists (groceries, hardware store, …), shared live with the people you invite. The server is the Cloudflare Worker in `worker/`; see [worker/README.md](worker/README.md) to deploy it.
