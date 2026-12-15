@@ -1,0 +1,420 @@
+/**
+ * Runs the Worker in Wrangler's local copy of the Cloudflare runtime, in dev
+ * mode (codes come back in the response instead of being sent), and talks
+ * to it like the app does.
+ */
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const workerDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const PORT = 8790 + Math.floor(Math.random() * 100);
+const ADMIN = 'test-admin-token';
+const base = `http://localhost:${PORT}`;
+
+let wrangler;
+let stateDir;
+const sockets = [];
+
+before(async () => {
+  stateDir = await mkdtemp(path.join(tmpdir(), 'lists-worker-'));
+  const vars = {
+    AUTH_DEV_MODE: 'true',
+    PII_PEPPER: 'test-pepper',
+    DATA_KEY: Buffer.alloc(32, 7).toString('base64'),
+    ADMIN_TOKEN: ADMIN,
+  };
+  wrangler = spawn(
+    'npx',
+    [
+      'wrangler',
+      'dev',
+      '--ip',
+      'localhost',
+      '--port',
+      String(PORT),
+      '--inspector-port',
+      String(PORT + 1000),
+      '--persist-to',
+      stateDir,
+      ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
+      '--show-interactive-dev-session=false',
+    ],
+    { cwd: workerDir, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let output = '';
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`wrangler dev did not start:\n${output}`)),
+      60_000,
+    );
+    const onData = chunk => {
+      output += chunk;
+      if (output.includes('Ready on')) {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    wrangler.stdout.on('data', onData);
+    wrangler.stderr.on('data', onData);
+    wrangler.on('exit', code =>
+      reject(new Error(`wrangler dev exited (${code}):\n${output}`)),
+    );
+  });
+});
+
+after(async () => {
+  sockets.forEach(socket => socket.close());
+  wrangler?.kill('SIGINT');
+  await new Promise(resolve => setTimeout(resolve, 500));
+  await rm(stateDir, { recursive: true, force: true });
+});
+
+async function call(method, route, { token, body } = {}) {
+  const response = await fetch(base + route, {
+    method,
+    headers: {
+      ...(token && { Authorization: `Bearer ${token}` }),
+      ...(body && { 'Content-Type': 'application/json' }),
+    },
+    body: body && JSON.stringify(body),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+/** Signs in with a dev-mode code and sets the name; returns the session. */
+async function signIn(contact, name) {
+  const started = await call('POST', '/auth/start', { body: { contact } });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const verified = await call('POST', '/auth/verify', {
+    body: { contact, code: started.body.devCode },
+  });
+  assert.equal(verified.status, 200, JSON.stringify(verified.body));
+  const { token, user } = verified.body;
+  if (name) {
+    await call('PATCH', '/me', { token, body: { name } });
+  }
+  return { token, user: { id: user.id, name } };
+}
+
+async function connect(token) {
+  const socket = new WebSocket(`ws://localhost:${PORT}/sync`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  sockets.push(socket);
+  const messages = [];
+  const waiters = [];
+  let closeCode = null;
+  socket.onmessage = event => {
+    messages.push(JSON.parse(event.data));
+    waiters.splice(0).forEach(check => check());
+  };
+  socket.onclose = event => {
+    closeCode = event.code;
+    waiters.splice(0).forEach(check => check());
+  };
+  await new Promise((resolve, reject) => {
+    socket.onopen = resolve;
+    socket.onerror = () => reject(new Error('could not connect'));
+  });
+  socket.send(JSON.stringify({ type: 'hello' }));
+  let n = 0;
+  const until = condition =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timed out')), 5000);
+      const check = () => {
+        const found = condition();
+        if (found) {
+          clearTimeout(timer);
+          resolve(found);
+        } else {
+          waiters.push(check);
+        }
+      };
+      check();
+    });
+  return {
+    act(action) {
+      const actionId = `${Math.random()}-${n++}`;
+      socket.send(JSON.stringify({ type: 'action', actionId, action }));
+      return actionId;
+    },
+    /** The state in the acknowledgement of this action. */
+    acked: actionId =>
+      until(() => messages.find(m => m.acked?.includes(actionId))?.state),
+    /** The latest state matching the predicate. */
+    stateWhere: predicate =>
+      until(() => {
+        const last = messages.at(-1)?.state;
+        return last && predicate(last) ? last : null;
+      }),
+    closed: () => until(() => closeCode),
+  };
+}
+
+const names = state => state.lists.map(list => list.name);
+
+describe('sign-in', () => {
+  test('refuses bad addresses, wrong codes and missing sessions', async () => {
+    const bad = await call('POST', '/auth/start', {
+      body: { contact: '555-1234' },
+    });
+    assert.equal(bad.status, 400);
+
+    const started = await call('POST', '/auth/start', {
+      body: { contact: ' Zed@Example.com ' },
+    });
+    assert.match(started.body.devCode, /^\d{6}$/);
+    const wrong = started.body.devCode === '000000' ? '111111' : '000000';
+    const failed = await call('POST', '/auth/verify', {
+      body: { contact: 'zed@example.com', code: wrong },
+    });
+    assert.equal(failed.status, 401);
+
+    // Addresses are normalised, so a different spelling signs in too.
+    const verified = await call('POST', '/auth/verify', {
+      body: { contact: 'ZED@example.com', code: started.body.devCode },
+    });
+    assert.equal(verified.status, 200);
+    assert.equal(verified.body.isNewUser, true);
+    assert.equal(verified.body.contactHint, 'z•••@example.com');
+
+    // A code works once.
+    const reused = await call('POST', '/auth/verify', {
+      body: { contact: 'zed@example.com', code: started.body.devCode },
+    });
+    assert.equal(reused.status, 401);
+
+    assert.equal((await call('GET', '/me')).status, 401);
+    assert.equal((await call('GET', '/me', { token: 'nope' })).status, 401);
+    const me = await call('GET', '/me', { token: verified.body.token });
+    assert.equal(me.body.user.id, verified.body.user.id);
+
+    // A WebSocket without a session is refused before it opens.
+    const opened = await new Promise(resolve => {
+      const socket = new WebSocket(`ws://localhost:${PORT}/sync`);
+      socket.onopen = () => {
+        socket.close();
+        resolve(true);
+      };
+      socket.onerror = () => resolve(false);
+    });
+    assert.equal(opened, false);
+  });
+
+  test('limits how many codes one address can get', async () => {
+    const contact = '+15550001111';
+    for (let i = 0; i < 5; i++) {
+      const ok = await call('POST', '/auth/start', { body: { contact } });
+      assert.equal(ok.status, 200);
+    }
+    const limited = await call('POST', '/auth/start', { body: { contact } });
+    assert.equal(limited.status, 429);
+  });
+});
+
+describe('lists and sharing', () => {
+  let alice;
+  let bob;
+  let aliceSocket;
+  let bobSocket;
+
+  before(async () => {
+    alice = await signIn('alice@example.com', 'Alice Liddell');
+    bob = await signIn('+1 (555) 222-3333', 'Bob');
+    aliceSocket = await connect(alice.token);
+    bobSocket = await connect(bob.token);
+  });
+
+  test('a new list belongs to its creator and only they see it', async () => {
+    const state = await aliceSocket.acked(
+      aliceSocket.act({
+        type: 'createList',
+        id: 'A1',
+        name: 'Alice groceries',
+        by: { id: 'someone-else', name: 'Mallory' },
+      }),
+    );
+    const [list] = state.lists;
+    assert.equal(list.ownerId, alice.user.id);
+    assert.deepEqual(list.members, [alice.user]);
+
+    const bobState = await bobSocket.acked(bobSocket.act({ type: 'hello' }));
+    assert.deepEqual(bobState.lists, []);
+  });
+
+  test('a non-member cannot change a list', async () => {
+    const refused = await bobSocket.acked(
+      bobSocket.act({
+        type: 'addItems',
+        listId: 'A1',
+        by: bob.user,
+        source: 'text',
+        items: [{ id: 'x', name: 'sneaky' }],
+      }),
+    );
+    assert.deepEqual(refused.lists, []);
+    const exported = await call('GET', '/admin/export', { token: ADMIN });
+    const list = exported.body.state.lists.find(l => l.id === 'A1');
+    assert.deepEqual(list.items, []);
+  });
+
+  test('inviting a signed-up user shares the list at once', async () => {
+    const forbidden = await call('POST', '/lists/A1/invites', {
+      token: bob.token,
+      body: { contact: 'bob@example.com' },
+    });
+    assert.equal(forbidden.status, 403);
+
+    const invited = await call('POST', '/lists/A1/invites', {
+      token: alice.token,
+      body: { contact: '+15552223333' },
+    });
+    assert.deepEqual(invited.body, { invited: '•••• 3333', joined: true });
+    const shared = await bobSocket.stateWhere(s => s.lists.length === 1);
+    assert.deepEqual(names(shared), ['Alice groceries']);
+    assert.deepEqual(
+      shared.lists[0].members.map(m => m.name),
+      ['Alice Liddell', 'Bob'],
+    );
+  });
+
+  test('changes are recorded as the signed-in user, whatever they claim', async () => {
+    const state = await bobSocket.acked(
+      bobSocket.act({
+        type: 'addItems',
+        listId: 'A1',
+        by: alice.user,
+        source: 'voice',
+        items: [{ id: 'milk', name: 'milk' }],
+      }),
+    );
+    assert.deepEqual(state.lists[0].items[0].addedBy, bob.user);
+    await aliceSocket.stateWhere(s => s.lists[0]?.items.length === 1);
+  });
+
+  test('an invite for someone new waits until they sign in', async () => {
+    await call('POST', '/lists/A1/invites', {
+      token: alice.token,
+      body: { contact: 'carol@example.com' },
+    });
+    const pending = await aliceSocket.stateWhere(
+      s => s.lists[0]?.invites.length === 1,
+    );
+    const [invite] = pending.lists[0].invites;
+    assert.equal(invite.hint, 'c•••@example.com');
+    // Phones never see the address hash.
+    assert.equal(invite.contactHash, undefined);
+
+    const carol = await signIn('carol@example.com', 'Carol');
+    const carolSocket = await connect(carol.token);
+    const joined = await carolSocket.stateWhere(s => s.lists.length === 1);
+    assert.equal(joined.lists[0].invites.length, 0);
+    assert.ok(joined.lists[0].members.some(m => m.id === carol.user.id));
+  });
+
+  test('only the owner can delete a list; members can leave', async () => {
+    const refused = await bobSocket.acked(
+      bobSocket.act({ type: 'deleteList', listId: 'A1', by: bob.user }),
+    );
+    assert.equal(refused.lists.length, 1);
+
+    const left = await bobSocket.acked(
+      bobSocket.act({ type: 'removeMember', listId: 'A1', userId: bob.user.id }),
+    );
+    assert.deepEqual(left.lists, []);
+  });
+
+  test('a name change shows on the lists', async () => {
+    await call('PATCH', '/me', { token: alice.token, body: { name: 'Alice L' } });
+    const renamed = await aliceSocket.stateWhere(
+      s => s.lists[0]?.members[0]?.name === 'Alice L',
+    );
+    assert.equal(renamed.lists[0].ownerId, alice.user.id);
+  });
+
+  test('signing out ends the session and its connection', async () => {
+    const session = await signIn('dave@example.com', 'Dave');
+    const socket = await connect(session.token);
+    await call('POST', '/auth/sign-out', { token: session.token });
+    assert.equal(await socket.closed(), 4001);
+    assert.equal((await call('GET', '/me', { token: session.token })).status, 401);
+  });
+});
+
+describe('admin', () => {
+  test('needs the admin token, and can hand old lists to an owner', async () => {
+    assert.equal((await call('GET', '/admin/export')).status, 403);
+    const alice = await signIn('alice@example.com');
+    const exported = await call('GET', '/admin/export', { token: ADMIN });
+
+    // A list from before sign-in has no owner, so nobody sees it...
+    const legacy = {
+      ...exported.body,
+      state: {
+        ...exported.body.state,
+        lists: [
+          ...exported.body.state.lists,
+          { id: 'old', name: 'Old list', items: [], history: [] },
+        ],
+      },
+    };
+    await fetch(`${base}/admin/import`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${ADMIN}` },
+      body: JSON.stringify(legacy),
+    });
+    const socket = await connect(alice.token);
+    const before = await socket.acked(socket.act({ type: 'hello' }));
+    assert.ok(!names(before).includes('Old list'));
+
+    // ...until the admin claims it for someone.
+    const claimed = await call('POST', '/admin/claim', {
+      token: ADMIN,
+      body: { contact: 'alice@example.com' },
+    });
+    assert.deepEqual(claimed.body, { claimed: 1 });
+    await socket.stateWhere(s => names(s).includes('Old list'));
+  });
+});
+
+test('no email, phone or name is stored in plain text', async () => {
+  // Let the runtime flush its database files.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const files = [];
+  const walk = async dir => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else {
+        files.push(full);
+      }
+    }
+  };
+  await walk(stateDir);
+  assert.ok(files.length > 0);
+  const secrets = [
+    'alice@example.com',
+    'carol@example.com',
+    '+15552223333',
+    '5552223333',
+    'Alice Liddell',
+    'Alice L',
+    'Carol',
+    'milk',
+  ];
+  for (const file of files) {
+    const content = (await readFile(file)).toString('latin1');
+    for (const secret of secrets) {
+      assert.ok(
+        !content.includes(secret),
+        `${secret} found in ${path.relative(stateDir, file)}`,
+      );
+    }
+  }
+});

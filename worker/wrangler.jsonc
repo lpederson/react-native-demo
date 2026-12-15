@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lists-sync",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "LISTS", "class_name": "ListsServer" },
+      { "name": "DIRECTORY", "class_name": "AuthDirectory" }
+    ]
+  },
+  // SQLite-backed Durable Objects are available on the free plan.
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ListsServer"] },
+    { "tag": "v2", "new_sqlite_classes": ["AuthDirectory"] }
+  ],
+  "vars": {
+    // Sender for sign-in emails; the domain must be verified in Resend.
+    "EMAIL_FROM": "Lists <signin@example.com>"
+  },
+  "observability": { "enabled": true }
+}

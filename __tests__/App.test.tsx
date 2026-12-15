@@ -31,12 +31,13 @@ test('shows the hello screen on first launch', async () => {
 });
 
 test('shows the dashboard on every launch after the first', async () => {
-  (await renderApp()).unmount();
+  const done = await renderApp();
+  await ReactTestRenderer.act(async () => done.unmount());
 
   for (let launch = 0; launch < 2; launch++) {
     const app = await renderApp();
     expect(hasText(app, 'Dashboard')).toBe(true);
     expect(hasText(app, 'Hello, World!')).toBe(false);
-    app.unmount();
+    await ReactTestRenderer.act(async () => app.unmount());
   }
 });

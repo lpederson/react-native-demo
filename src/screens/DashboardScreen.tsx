@@ -1,4 +1,5 @@
 import {
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,7 +15,13 @@ const PLACEHOLDER_CARDS = [
   { label: 'Settings', value: '—' },
 ];
 
-export default function DashboardScreen() {
+export default function DashboardScreen({
+  onOpenLists,
+  onOpenProfile,
+}: {
+  onOpenLists: () => void;
+  onOpenProfile: () => void;
+}) {
   const isDarkMode = useColorScheme() === 'dark';
   const textColor = isDarkMode ? styles.lightText : styles.darkText;
 
@@ -23,8 +30,37 @@ export default function DashboardScreen() {
       style={[styles.container, isDarkMode ? styles.darkBg : styles.lightBg]}
     >
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={[styles.title, textColor]}>Dashboard</Text>
+        <View style={styles.titleRow}>
+          <Text style={[styles.title, textColor]}>Dashboard</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Profile"
+            onPress={onOpenProfile}
+            hitSlop={8}
+            style={({ pressed }) => [
+              styles.profileButton,
+              isDarkMode ? styles.darkCard : styles.lightCard,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.profileIcon}>👤</Text>
+          </Pressable>
+        </View>
         <Text style={styles.subtitle}>Welcome back</Text>
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={onOpenLists}
+          style={({ pressed }) => [
+            styles.card,
+            styles.wideCard,
+            isDarkMode ? styles.darkCard : styles.lightCard,
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text style={styles.cardLabel}>Shared</Text>
+          <Text style={[styles.cardValue, textColor]}>Lists ›</Text>
+        </Pressable>
 
         <View style={styles.grid}>
           {PLACEHOLDER_CARDS.map(card => (
@@ -50,6 +86,19 @@ const styles = StyleSheet.create({
   lightBg: { backgroundColor: '#f2f2f7' },
   darkBg: { backgroundColor: '#000' },
   content: { padding: 20 },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  profileButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileIcon: { fontSize: 20 },
   title: {
     fontSize: 32,
     fontWeight: 'bold',
@@ -73,6 +122,8 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     borderRadius: 12,
   },
+  wideCard: { width: '100%' },
+  pressed: { opacity: 0.6 },
   lightCard: { backgroundColor: '#fff' },
   darkCard: { backgroundColor: '#1c1c1e' },
   cardLabel: {
