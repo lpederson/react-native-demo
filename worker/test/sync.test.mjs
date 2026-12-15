@@ -44,7 +44,9 @@ before(async () => {
       ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
       '--show-interactive-dev-session=false',
     ],
-    { cwd: workerDir, stdio: ['ignore', 'pipe', 'pipe'] },
+    // Its own process group, so teardown can stop npx, wrangler and workerd
+    // together: a signal to npx alone does not always reach them (it hung CI).
+    { cwd: workerDir, stdio: ['ignore', 'pipe', 'pipe'], detached: true },
   );
   let output = '';
   await new Promise((resolve, reject) => {
@@ -69,10 +71,28 @@ before(async () => {
 
 after(async () => {
   sockets.forEach(socket => socket.close());
-  wrangler?.kill('SIGINT');
-  await new Promise(resolve => setTimeout(resolve, 500));
+  await stopWrangler();
   await rm(stateDir, { recursive: true, force: true });
 });
+
+/** Stops the whole wrangler process group, forcing it after 5 seconds. */
+async function stopWrangler() {
+  if (!wrangler || wrangler.exitCode !== null) {
+    return;
+  }
+  const signalGroup = signal => {
+    try {
+      process.kill(-wrangler.pid, signal);
+    } catch {
+      // Already gone.
+    }
+  };
+  const exited = new Promise(resolve => wrangler.once('close', resolve));
+  signalGroup('SIGTERM');
+  const timer = setTimeout(() => signalGroup('SIGKILL'), 5_000);
+  await exited;
+  clearTimeout(timer);
+}
 
 async function call(method, route, { token, body } = {}) {
   const response = await fetch(base + route, {
