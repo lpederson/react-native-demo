@@ -34,6 +34,8 @@ export interface HistoryItem {
   addedAt: number;
   checkedOffBy: Person;
   checkedOffAt: number;
+  /** Hidden from the history; kept on the server for audit. */
+  deleted?: { by: Person; at: number };
 }
 
 /** One finished shopping trip: the audit record of what was checked off. */
@@ -44,6 +46,8 @@ export interface HistoryRecord {
   startedAt: number;
   finishedAt: number;
   items: HistoryItem[];
+  /** Hidden from the history; kept on the server for audit. */
+  deleted?: { by: Person; at: number };
 }
 
 /**
@@ -106,9 +110,23 @@ export type ListItemAction =
       items: { id: string; name: string }[];
     }
   | { type: 'deleteItem'; listId: string; id: string }
+  /** Fixes an item's name; who added it and when stay as they were. */
+  | { type: 'renameItem'; listId: string; id: string; name: string }
   | { type: 'checkOff'; listId: string; id: string; tripId: string; by: Person }
   | { type: 'uncheck'; listId: string; id: string; tripId: string }
-  | { type: 'finishTrip'; listId: string; trip: ActiveTrip; by: Person };
+  | { type: 'finishTrip'; listId: string; trip: ActiveTrip; by: Person }
+  /**
+   * Hides a finished trip, or some of its items, from the history. The
+   * server keeps them, marked with who deleted them and when.
+   */
+  | { type: 'deleteTrip'; listId: string; tripId: string; by: Person }
+  | {
+      type: 'deleteTripItems';
+      listId: string;
+      tripId: string;
+      itemIds: string[];
+      by: Person;
+    };
 
 /**
  * Every change to the lists. Actions are idempotent, because the app resends

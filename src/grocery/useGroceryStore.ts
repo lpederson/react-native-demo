@@ -169,6 +169,25 @@ export function useGroceryStore({ server, session, onSessionEnded }: Options) {
     [server, token],
   );
 
+  /** The owner or the trip's shopper only (checked by the server). */
+  const deleteTrip = useCallback(
+    (listId: string, tripId: string) =>
+      client.dispatch({ type: 'deleteTrip', listId, tripId, by: person }),
+    [client, person],
+  );
+
+  const deleteTripItems = useCallback(
+    (listId: string, tripId: string, itemIds: string[]) =>
+      client.dispatch({
+        type: 'deleteTripItems',
+        listId,
+        tripId,
+        itemIds,
+        by: person,
+      }),
+    [client, person],
+  );
+
   const reorder = useCallback(
     (ordered: GroceryList[]) =>
       client.dispatch({
@@ -222,6 +241,8 @@ export function useGroceryStore({ server, session, onSessionEnded }: Options) {
     removeMember,
     revokeInvite,
     invite,
+    deleteTrip,
+    deleteTripItems,
     moveList,
     sortListsByName,
   };

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -7,6 +7,7 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -19,15 +20,22 @@ import HistoryView from '../grocery/components/HistoryView';
 import ListsOverview from '../grocery/components/ListsOverview';
 import NamePrompt from '../grocery/components/NamePrompt';
 import ShareView from '../grocery/components/ShareView';
+import TripView from '../grocery/components/TripView';
 import { CAN_SWITCH_SERVER } from '../grocery/config';
+import type { HistoryRecord } from '../grocery/core/types';
+import { visibleHistory } from '../grocery/historyGroups';
 import { type GroceryStore, useGroceryStore } from '../grocery/useGroceryStore';
 import { useListController } from '../grocery/useListController';
+import { useNameField } from '../grocery/useNameField';
 import { useColors } from '../theme';
 
 type Route =
   | { view: 'lists' }
   | { view: 'list'; listId: string }
   | { view: 'history'; listId: string }
+  | { view: 'allHistory' }
+  /** fromAll: opened from every list's history, so Back goes there. */
+  | { view: 'trip'; listId: string; tripId: string; fromAll?: boolean }
   | { view: 'share'; listId: string };
 
 interface HeaderAction {
@@ -85,13 +93,51 @@ function SignedInLists({
   const [route, setRoute] = useState<Route>({ view: 'lists' });
   const [editing, setEditing] = useState(false);
 
+  const routeListId = 'listId' in route ? route.listId : null;
   const openList =
-    route.view === 'lists'
+    routeListId === null
       ? null
-      : store.lists.find(list => list.id === route.listId) ?? null;
+      : store.lists.find(list => list.id === routeListId) ?? null;
+
+  // Every list's trips, for the history on the overview.
+  const allHistory = useMemo(() => {
+    const records: HistoryRecord[] = [];
+    const listNames = new Map<string, string>();
+    const listIds = new Map<string, string>();
+    for (const list of store.lists) {
+      for (const record of visibleHistory(list.history)) {
+        records.push(record);
+        listNames.set(record.id, list.name);
+        listIds.set(record.id, list.id);
+      }
+    }
+    return { records, listNames, listIds };
+  }, [store.lists]);
+
+  const openHistory = useMemo(
+    () => (openList ? visibleHistory(openList.history) : []),
+    [openList],
+  );
+  const openTrip =
+    route.view === 'trip'
+      ? openHistory.find(record => record.id === route.tripId) ?? null
+      : null;
+
+  // The trip was deleted (here or elsewhere): back to the history.
+  const tripMissing =
+    route.view === 'trip' && store.loaded && !!openList && !openTrip;
+  useEffect(() => {
+    if (tripMissing && route.view === 'trip') {
+      setRoute(
+        route.fromAll
+          ? { view: 'allHistory' }
+          : { view: 'history', listId: route.listId },
+      );
+    }
+  }, [tripMissing, route]);
 
   // The list was deleted, or the user was removed from it: go back.
-  const listMissing = route.view !== 'lists' && store.loaded && !openList;
+  const listMissing = routeListId !== null && store.loaded && !openList;
   useEffect(() => {
     if (listMissing) {
       setRoute({ view: 'lists' });
@@ -99,7 +145,15 @@ function SignedInLists({
   }, [listMissing]);
 
   const goBack = () => {
-    if (route.view === 'history' || route.view === 'share') {
+    if (route.view === 'trip') {
+      setRoute(
+        route.fromAll
+          ? { view: 'allHistory' }
+          : { view: 'history', listId: route.listId },
+      );
+    } else if (route.view === 'allHistory') {
+      setRoute({ view: 'lists' });
+    } else if (route.view === 'history' || route.view === 'share') {
       setRoute({ view: 'list', listId: route.listId });
     } else if (route.view === 'list') {
       setRoute({ view: 'lists' });
@@ -124,17 +178,29 @@ function SignedInLists({
 
   let backLabel = 'Dashboard';
   let title = 'Lists';
+  let onRenameTitle: ((name: string) => void) | undefined;
   const actions: HeaderAction[] = [];
   if (route.view === 'lists') {
+    if (allHistory.records.length > 0 && !editing) {
+      actions.push({
+        label: 'History',
+        onPress: () => setRoute({ view: 'allHistory' }),
+      });
+    }
     if (store.lists.length > 0) {
       actions.push({
         label: editing ? 'Done' : 'Edit',
         onPress: () => setEditing(!editing),
       });
     }
+  } else if (route.view === 'allHistory') {
+    backLabel = 'Lists';
+    title = 'History';
   } else if (route.view === 'list') {
     backLabel = 'Lists';
     title = openList?.name ?? '';
+    const listId = route.listId;
+    onRenameTitle = name => store.renameList(listId, name);
     actions.push(
       {
         label: 'Share',
@@ -145,6 +211,9 @@ function SignedInLists({
         onPress: () => setRoute({ view: 'history', listId: route.listId }),
       },
     );
+  } else if (route.view === 'trip') {
+    backLabel = 'History';
+    title = 'Trip';
   } else {
     backLabel = openList?.name ?? 'List';
     title = route.view === 'history' ? 'History' : 'Sharing';
@@ -153,6 +222,19 @@ function SignedInLists({
   let body;
   if (!store.loaded) {
     body = <ActivityIndicator style={styles.loading} />;
+  } else if (route.view === 'allHistory') {
+    body = (
+      <HistoryView
+        history={allHistory.records}
+        listNames={allHistory.listNames}
+        onOpenTrip={tripId => {
+          const listId = allHistory.listIds.get(tripId);
+          if (listId) {
+            setRoute({ view: 'trip', listId, tripId, fromAll: true });
+          }
+        }}
+      />
+    );
   } else if (route.view === 'lists' || !openList) {
     body = (
       <ListsOverview
@@ -175,7 +257,28 @@ function SignedInLists({
       />
     );
   } else if (route.view === 'history') {
-    body = <HistoryView history={openList.history} />;
+    const listId = openList.id;
+    body = (
+      <HistoryView
+        history={openHistory}
+        onOpenTrip={tripId => setRoute({ view: 'trip', listId, tripId })}
+      />
+    );
+  } else if (route.view === 'trip') {
+    const listId = openList.id;
+    body = openTrip ? (
+      <TripView
+        record={openTrip}
+        canDelete={
+          openList.ownerId === store.person.id ||
+          openTrip.shopper.id === store.person.id
+        }
+        onDeleteTrip={() => store.deleteTrip(listId, openTrip.id)}
+        onDeleteItems={itemIds =>
+          store.deleteTripItems(listId, openTrip.id, itemIds)
+        }
+      />
+    ) : null;
   } else if (route.view === 'share') {
     const listId = openList.id;
     body = (
@@ -198,6 +301,7 @@ function SignedInLists({
       backLabel={backLabel}
       onBack={goBack}
       title={title}
+      onRenameTitle={onRenameTitle}
       actions={actions}
       status={
         <View style={styles.status}>
@@ -227,6 +331,7 @@ function Frame({
   backLabel,
   onBack,
   title,
+  onRenameTitle,
   actions = [],
   status,
   children,
@@ -234,25 +339,34 @@ function Frame({
   backLabel: string;
   onBack: () => void;
   title: string;
+  /** Makes the title a field: tap it to rename. */
+  onRenameTitle?: (name: string) => void;
   actions?: HeaderAction[];
   status?: ReactNode;
   children: ReactNode;
 }) {
   const colors = useColors();
 
+  // Registered once, so handlers added later by the content (such as
+  // leaving selection mode) run before this one.
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
   useEffect(() => {
     const subscription = BackHandler.addEventListener(
       'hardwareBackPress',
       () => {
-        onBack();
+        onBackRef.current();
         return true;
       },
     );
     return () => subscription.remove();
-  }, [onBack]);
+  }, []);
 
   return (
     <SafeAreaView
+      // The bottom inset is left to the content, so a toolbar there can
+      // reach the screen's edge (scrolling content is padded already).
+      edges={['top', 'left', 'right']}
       style={[styles.container, { backgroundColor: colors.background }]}
     >
       <View style={styles.header}>
@@ -280,9 +394,16 @@ function Frame({
         </View>
       </View>
       <View style={styles.titleRow}>
-        <Text numberOfLines={1} style={[styles.title, { color: colors.text }]}>
-          {title}
-        </Text>
+        {onRenameTitle ? (
+          <TitleField value={title} onSave={onRenameTitle} />
+        ) : (
+          <Text
+            numberOfLines={1}
+            style={[styles.title, { color: colors.text }]}
+          >
+            {title}
+          </Text>
+        )}
         {status}
       </View>
       <KeyboardAvoidingView
@@ -292,6 +413,32 @@ function Frame({
         {children}
       </KeyboardAvoidingView>
     </SafeAreaView>
+  );
+}
+
+/** A large title that is also the field for renaming it. */
+function TitleField({
+  value,
+  onSave,
+}: {
+  value: string;
+  onSave: (name: string) => void;
+}) {
+  const colors = useColors();
+  const name = useNameField(value, onSave);
+  return (
+    <TextInput
+      accessibilityLabel="List name"
+      accessibilityHint="Edit to rename the list for everyone on it"
+      value={name.text}
+      onChangeText={name.onChangeText}
+      onEndEditing={name.commit}
+      onSubmitEditing={name.commit}
+      returnKeyType="done"
+      autoCapitalize="sentences"
+      maxLength={100}
+      style={[styles.title, styles.titleInput, { color: colors.text }]}
+    />
   );
 }
 
@@ -309,8 +456,10 @@ function ListDetail({
       inMyCart={controller.inMyCart}
       inOtherCarts={controller.inOtherCarts}
       shopping={controller.shopping}
+      newItemIds={controller.newItemIds}
       onAdd={controller.addItems}
-      onDelete={controller.deleteItem}
+      onDeleteItems={controller.deleteItems}
+      onRename={controller.renameItem}
       onStartShopping={controller.startShopping}
       onFinishShopping={controller.finishShopping}
       onCheckOff={controller.checkOff}
@@ -339,6 +488,7 @@ const styles = StyleSheet.create({
     paddingTop: 8,
   },
   title: { fontSize: 32, fontWeight: 'bold', flexShrink: 1 },
+  titleInput: { flex: 1, padding: 0 },
   status: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   dot: { width: 8, height: 8, borderRadius: 4 },
   statusText: { fontSize: 13 },

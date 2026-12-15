@@ -1,5 +1,6 @@
 import { migrateAction, migrateState } from '../../src/grocery/core/migrate';
 import { applyAction } from '../../src/grocery/core/reducer';
+import { visibleHistory } from '../../src/grocery/historyGroups';
 import { EMPTY_STATE } from '../../src/grocery/core/types';
 import type {
   GroceryAction,
@@ -115,6 +116,47 @@ describe('items', () => {
           },
         ],
       },
+    ]);
+  });
+
+  test('renames an item, tidied, but not to a blank name', () => {
+    const list = runOnList([
+      add('milk', 'eggs'),
+      { type: 'renameItem', listId: 'L', id: 'milk', name: '  oat   milk ' },
+      { type: 'renameItem', listId: 'L', id: 'eggs', name: '  ' },
+    ]);
+    expect(list.items.map(i => i.name)).toEqual(['oat milk', 'eggs']);
+    // Who added it and when are kept.
+    expect(list.items[0]).toMatchObject({ addedBy: alex, addedAt: 2000 });
+  });
+
+  test('deleting from the history hides it but keeps it for audit', () => {
+    const list = runOnList([
+      add('milk', 'eggs', 'bread'),
+      checkOff('milk', 't1'),
+      checkOff('eggs', 't1'),
+      finish('t1'),
+      checkOff('bread', 't2'),
+      finish('t2'),
+      {
+        type: 'deleteTripItems',
+        listId: 'L',
+        tripId: 't1',
+        itemIds: ['eggs', 'missing'],
+        by: sam,
+      },
+      { type: 'deleteTrip', listId: 'L', tripId: 't2', by: alex },
+    ]);
+    const [t2, t1] = list.history;
+    expect(t1.deleted).toBeUndefined();
+    expect(t1.items.map(i => [i.id, i.deleted])).toEqual([
+      ['milk', undefined],
+      ['eggs', { by: sam, at: 8000 }],
+    ]);
+    expect(t2.deleted).toEqual({ by: alex, at: 9000 });
+    expect(t2.items).toHaveLength(1);
+    expect(visibleHistory(list.history)).toEqual([
+      { ...t1, items: [t1.items[0]] },
     ]);
   });
 

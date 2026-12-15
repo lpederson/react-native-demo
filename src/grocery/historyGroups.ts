@@ -12,6 +12,26 @@ export interface HistoryDay {
   showTimes: boolean;
 }
 
+/**
+ * The history as people see it: without deleted trips or items, and
+ * without trips whose items were all deleted. (The server keeps them.)
+ */
+export function visibleHistory(records: HistoryRecord[]): HistoryRecord[] {
+  const visible: HistoryRecord[] = [];
+  for (const record of records) {
+    if (record.deleted) {
+      continue;
+    }
+    const items = record.items.filter(item => !item.deleted);
+    if (items.length === record.items.length) {
+      visible.push(record);
+    } else if (items.length > 0) {
+      visible.push({ ...record, items });
+    }
+  }
+  return visible;
+}
+
 export function localDateKey(timestamp: number): string {
   const date = new Date(timestamp);
   const month = String(date.getMonth() + 1).padStart(2, '0');

@@ -133,9 +133,12 @@ export function applyAction(
 
     case 'addItems':
     case 'deleteItem':
+    case 'renameItem':
     case 'checkOff':
     case 'uncheck':
     case 'finishTrip':
+    case 'deleteTrip':
+    case 'deleteTripItems':
       return updateList(state, action.listId, list =>
         applyItemAction(list, action, now),
       );
@@ -216,6 +219,16 @@ function applyItemAction(
       return items.length === list.items.length ? list : { ...list, items };
     }
 
+    case 'renameItem': {
+      const name = cleanName(action.name);
+      if (!name) {
+        return list;
+      }
+      return updateItems(list, item =>
+        item.id !== action.id || item.name === name ? item : { ...item, name },
+      );
+    }
+
     case 'checkOff':
       return updateItems(list, item =>
         item.id !== action.id || item.checkedOff
@@ -271,7 +284,48 @@ function applyItemAction(
         history: [record, ...list.history],
       };
     }
+
+    case 'deleteTrip':
+      return updateRecord(list, action.tripId, record => ({
+        ...record,
+        deleted: { by: action.by, at: now },
+      }));
+
+    case 'deleteTripItems': {
+      const ids = new Set(action.itemIds);
+      return updateRecord(list, action.tripId, record => {
+        let changed = false;
+        const items = record.items.map(item => {
+          if (!ids.has(item.id) || item.deleted) {
+            return item;
+          }
+          changed = true;
+          return { ...item, deleted: { by: action.by, at: now } };
+        });
+        return changed ? { ...record, items } : record;
+      });
+    }
   }
+}
+
+/** Applies `update` to one history record; `list` itself if unchanged. */
+function updateRecord(
+  list: GroceryList,
+  tripId: string,
+  update: (record: HistoryRecord) => HistoryRecord,
+): GroceryList {
+  const index = list.history.findIndex(record => record.id === tripId);
+  const record = list.history[index];
+  if (!record || record.deleted) {
+    return list;
+  }
+  const next = update(record);
+  if (next === record) {
+    return list;
+  }
+  const history = [...list.history];
+  history[index] = next;
+  return { ...list, history };
 }
 
 function renamePerson(list: GroceryList, person: Person): GroceryList {

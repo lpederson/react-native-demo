@@ -1,4 +1,5 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { AccessibilityInfo, Vibration } from 'react-native';
 
 import type { GroceryItem, InputSource } from './core/types';
 import { createId } from './ids';
@@ -32,6 +33,22 @@ export function useListController(store: GroceryStore, listId: string) {
   const deleteItem = useCallback(
     (item: GroceryItem) =>
       client.dispatch({ type: 'deleteItem', listId, id: item.id }),
+    [client, listId],
+  );
+
+  /** One delete per item, so each is confirmed (and resent) on its own. */
+  const deleteItems = useCallback(
+    (ids: Iterable<string>) => {
+      for (const id of ids) {
+        client.dispatch({ type: 'deleteItem', listId, id });
+      }
+    },
+    [client, listId],
+  );
+
+  const renameItem = useCallback(
+    (item: GroceryItem, name: string) =>
+      client.dispatch({ type: 'renameItem', listId, id: item.id, name }),
     [client, listId],
   );
 
@@ -100,16 +117,65 @@ export function useListController(store: GroceryStore, listId: string) {
     return { toBuy, inMyCart, inOtherCarts };
   }, [items, activeTrip]);
 
+  // Items someone else added since this trip started. (addedAt is the
+  // server's clock and startedAt this phone's; they are close enough.)
+  const personId = person.id;
+  const newItems = useMemo(
+    () =>
+      activeTrip
+        ? groups.toBuy.filter(
+            item =>
+              item.addedBy.id !== personId &&
+              item.addedAt > activeTrip.startedAt,
+          )
+        : [],
+    [groups.toBuy, activeTrip, personId],
+  );
+  useNewItemAlerts(newItems, activeTrip?.id ?? null);
+  const newItemIds = useMemo(
+    () => new Set(newItems.map(item => item.id)),
+    [newItems],
+  );
+
   return {
     /** Null once the list has been deleted (possibly by someone else). */
     list,
     ...groups,
     shopping: activeTrip !== null,
+    /** Waiting items others added during this trip, to point them out. */
+    newItemIds,
     addItems,
     deleteItem,
+    deleteItems,
+    renameItem,
     startShopping,
     finishShopping,
     checkOff,
     uncheck,
   };
+}
+
+/**
+ * Buzzes, and tells a screen reader, when someone adds an item mid-trip.
+ * Items already there when the screen opened (or the trip started) are
+ * not announced, so reopening the app mid-trip stays quiet.
+ */
+function useNewItemAlerts(newItems: GroceryItem[], tripId: string | null) {
+  const seen = useRef<{ tripId: string | null; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!seen.current || seen.current.tripId !== tripId) {
+      seen.current = { tripId, ids: new Set(newItems.map(item => item.id)) };
+      return;
+    }
+    const arrived = newItems.filter(item => !seen.current!.ids.has(item.id));
+    if (arrived.length === 0) {
+      return;
+    }
+    arrived.forEach(item => seen.current!.ids.add(item.id));
+    Vibration.vibrate(300);
+    const names = arrived.map(item => item.name).join(', ');
+    AccessibilityInfo.announceForAccessibility(
+      `${arrived[0].addedBy.name || 'Someone'} added ${names}`,
+    );
+  }, [newItems, tripId]);
 }

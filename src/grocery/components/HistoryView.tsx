@@ -1,14 +1,28 @@
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { HistoryRecord } from '../core/types';
 import { formatDay, formatTime, groupHistoryByDay } from '../historyGroups';
 import { useColors } from '../../theme';
 
+/** Items shown on each trip's card; the rest are on the trip's own page. */
+export const PREVIEW_ITEMS = 3;
+
 /**
  * Finished shopping trips, grouped by date. A date with several trips shows
- * each trip's time so they can be told apart.
+ * each trip's time so they can be told apart. Tap a trip for all its items.
+ * With `listNames`, trips from several lists are shown together, each
+ * labelled with its list.
  */
-export default function HistoryView({ history }: { history: HistoryRecord[] }) {
+export default function HistoryView({
+  history,
+  listNames,
+  onOpenTrip,
+}: {
+  history: HistoryRecord[];
+  /** The list each trip is from, by trip id. */
+  listNames?: Map<string, string>;
+  onOpenTrip: (tripId: string) => void;
+}) {
   const colors = useColors();
   const days = groupHistoryByDay(history);
 
@@ -28,31 +42,56 @@ export default function HistoryView({ history }: { history: HistoryRecord[] }) {
           <Text style={[styles.date, { color: colors.text }]}>
             {formatDay(day.dateKey)}
           </Text>
-          {day.records.map(record => (
-            <View
-              key={record.id}
-              style={[styles.card, { backgroundColor: colors.card }]}
-            >
-              <Text style={[styles.tripTitle, { color: colors.muted }]}>
-                {day.showTimes ? `${formatTime(record.finishedAt)} · ` : ''}
-                {record.shopper.name} · {record.items.length} item
-                {record.items.length === 1 ? '' : 's'}
-              </Text>
-              {record.items.map(item => (
-                <View key={item.id} style={styles.item}>
-                  <Text style={[styles.itemName, { color: colors.text }]}>
-                    {item.name}
+          {day.records.map(record => {
+            const hidden = record.items.length - PREVIEW_ITEMS;
+            const listName = listNames?.get(record.id);
+            const summary = `${listName ? `${listName} · ` : ''}${
+              day.showTimes ? `${formatTime(record.finishedAt)} · ` : ''
+            }${record.shopper.name} · ${record.items.length} item${
+              record.items.length === 1 ? '' : 's'
+            }`;
+            return (
+              <Pressable
+                key={record.id}
+                accessibilityRole="button"
+                accessibilityLabel={summary}
+                accessibilityHint="Shows every item from this trip"
+                onPress={() => onOpenTrip(record.id)}
+                style={({ pressed }) => [
+                  styles.card,
+                  { backgroundColor: colors.card },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.titleRow}>
+                  <Text style={[styles.tripTitle, { color: colors.muted }]}>
+                    {summary}
                   </Text>
-                  <Text style={[styles.meta, { color: colors.muted }]}>
-                    Added by {item.addedBy.name}
-                    {item.checkedOffBy.id !== record.shopper.id
-                      ? `, checked off by ${item.checkedOffBy.name}`
-                      : ''}
+                  <Text style={[styles.chevron, { color: colors.muted }]}>
+                    ›
                   </Text>
                 </View>
-              ))}
-            </View>
-          ))}
+                {record.items.slice(0, PREVIEW_ITEMS).map(item => (
+                  <View key={item.id} style={styles.item}>
+                    <Text style={[styles.itemName, { color: colors.text }]}>
+                      {item.name}
+                    </Text>
+                    <Text style={[styles.meta, { color: colors.muted }]}>
+                      Added by {item.addedBy.name}
+                      {item.checkedOffBy.id !== record.shopper.id
+                        ? `, checked off by ${item.checkedOffBy.name}`
+                        : ''}
+                    </Text>
+                  </View>
+                ))}
+                {hidden > 0 && (
+                  <Text style={[styles.more, { color: colors.accent }]}>
+                    +{hidden} more
+                  </Text>
+                )}
+              </Pressable>
+            );
+          })}
         </View>
       ))}
     </ScrollView>
@@ -65,7 +104,16 @@ const styles = StyleSheet.create({
   day: { marginBottom: 20 },
   date: { fontSize: 20, fontWeight: '700', marginBottom: 8 },
   card: { borderRadius: 10, padding: 14, marginBottom: 8 },
-  tripTitle: { fontSize: 13, fontWeight: '600', marginBottom: 6 },
+  pressed: { opacity: 0.6 },
+  titleRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  tripTitle: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
+  chevron: { fontSize: 20 },
+  more: { fontSize: 14, fontWeight: '600', paddingTop: 6 },
   item: { paddingVertical: 4 },
   itemName: { fontSize: 16 },
   meta: { fontSize: 12, marginTop: 1 },

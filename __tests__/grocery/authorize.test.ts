@@ -50,6 +50,17 @@ describe('authorize', () => {
     ).toBeNull();
   });
 
+  test('members can rename items; others cannot', () => {
+    const rename: GroceryAction = {
+      type: 'renameItem',
+      listId: 'L',
+      id: 'milk',
+      name: 'oat milk',
+    };
+    expect(authorize(state, member, rename)).toEqual(rename);
+    expect(authorize(state, stranger, rename)).toBeNull();
+  });
+
   test('nobody can act as someone else', () => {
     expect(authorize(state, member, add(owner))).toMatchObject({ by: member });
     expect(
@@ -125,6 +136,50 @@ describe('authorize', () => {
         by: owner,
       }),
     ).toEqual({ type: 'reorderLists', listIds: ['L'], by: member });
+  });
+
+  test('only the owner or the shopper can delete from the history', () => {
+    const shopped = [
+      add(member),
+      {
+        type: 'checkOff',
+        listId: 'L',
+        id: 'milk',
+        tripId: 't1',
+        by: member,
+      },
+      {
+        type: 'finishTrip',
+        listId: 'L',
+        trip: { id: 't1', startedAt: 1 },
+        by: member,
+      },
+    ] as GroceryAction[];
+    const withTrip = shopped.reduce((s, a) => applyAction(s, a, 2), state);
+    const third = { id: 'third', name: 'Tia' };
+    const withThird = applyAction(
+      withTrip,
+      {
+        type: 'acceptInvite',
+        listId: 'L',
+        inviteId: 'i2',
+        person: third,
+      },
+      3,
+    );
+    const del: GroceryAction = {
+      type: 'deleteTrip',
+      listId: 'L',
+      tripId: 't1',
+      by: owner,
+    };
+    expect(authorize(withThird, member, del)).toMatchObject({ by: member });
+    expect(authorize(withThird, owner, del)).toMatchObject({ by: owner });
+    expect(authorize(withThird, third, del)).toBeNull();
+    expect(authorize(withThird, stranger, del)).toBeNull();
+    expect(
+      authorize(withThird, owner, { ...del, tripId: 'missing' }),
+    ).toBeNull();
   });
 
   test('a deleted list takes no more changes', () => {

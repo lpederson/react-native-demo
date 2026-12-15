@@ -11,6 +11,7 @@ import { isMember } from './view';
  * - Members can change items, rename the list, invite and revoke invites.
  * - Only the owner can delete the list or remove other members; a member
  *   other than the owner can leave.
+ * - Only the owner, or the trip's shopper, can delete from the history.
  */
 export function authorize(
   state: GroceryState,
@@ -58,7 +59,17 @@ export function authorize(
     case 'checkOff':
     case 'finishTrip':
       return { ...action, by: user };
+    case 'deleteTrip':
+    case 'deleteTripItems': {
+      // The history is the audit record: only the list's owner, or whoever
+      // did the shopping, may tidy it.
+      const record = list.history.find(r => r.id === action.tripId);
+      return record && (isOwner || record.shopper.id === user.id)
+        ? { ...action, by: user }
+        : null;
+    }
     case 'deleteItem':
+    case 'renameItem':
     case 'uncheck':
     case 'renameList':
     case 'revokeInvite':

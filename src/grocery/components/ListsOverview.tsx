@@ -12,6 +12,7 @@ import {
 import { useColors } from '../../theme';
 import type { GroceryList } from '../core/types';
 import type { ActiveTrips } from '../localState';
+import { useNameField } from '../useNameField';
 
 interface Props {
   /** The signed-in user, to tell their own lists from shared ones. */
@@ -228,15 +229,7 @@ function EditRow({
   onLeave: () => void;
 }) {
   const colors = useColors();
-  const [name, setName] = useState(list.name);
-
-  const save = () => {
-    if (name.trim() && name.trim() !== list.name) {
-      onRename(name);
-    } else {
-      setName(list.name);
-    }
-  };
+  const name = useNameField(list.name, onRename);
 
   const arrow = (direction: -1 | 1, disabled: boolean) => (
     <Pressable
@@ -259,11 +252,16 @@ function EditRow({
       {arrow(1, isLast)}
       <TextInput
         accessibilityLabel={`Name of ${list.name}`}
-        value={name}
-        onChangeText={setName}
-        onEndEditing={save}
+        value={name.text}
+        onChangeText={name.onChangeText}
+        onEndEditing={name.commit}
         returnKeyType="done"
-        style={[styles.name, styles.nameInput, { color: colors.text }]}
+        // An inset field, so it is clear the name can be changed.
+        style={[
+          styles.name,
+          styles.nameInput,
+          { color: colors.text, backgroundColor: colors.background },
+        ]}
       />
       <Pressable
         accessibilityRole="button"
@@ -293,7 +291,12 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.5 },
   rowText: { flex: 1 },
   name: { fontSize: 17 },
-  nameInput: { flex: 1, paddingVertical: 4 },
+  nameInput: {
+    flex: 1,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+  },
   meta: { marginTop: 2, fontSize: 13 },
   chevron: { fontSize: 24 },
   arrow: { paddingHorizontal: 4 },
