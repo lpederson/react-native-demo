@@ -98,13 +98,18 @@ To learn more about React Native, take a look at the following resources:
 
 # Android builds
 
-The **Android build** workflow (GitHub Actions) makes a release APK to install on a phone. Start it from the Actions tab with **Run workflow**, or push a version tag:
+The **Android build** workflow (GitHub Actions) builds a release APK to install on a phone.
 
-```sh
-git tag v1.0.0 && git push origin v1.0.0
-```
+- **Releases:** push a version tag and the APK is published as a [GitHub Release](../../releases), with notes generated from the commits since the last one. A tag with a suffix, such as `v1.1.0-beta.1`, makes a pre-release.
 
-The files are attached to the run as `android-<version>` for 30 days. The version code is the run number, so each build installs over the last; the version name comes from the tag, or is `1.0.<run>`.
+  ```sh
+  git tag v1.0.0 && git push origin v1.0.0
+  ```
+
+  To install, open the release on an Android phone (signed in to GitHub, as the repo is private) and tap the APK.
+- **Test builds:** **Run workflow** on the Actions tab builds without a release; the APK is attached to the run as `android-1.0.<run>` for 30 days.
+
+The version code is the run number, so each build installs over the last. The version name is the tag without its `v` (`v1.0.0` → 1.0.0), or `1.0.<run>` for test builds.
 
 ## Release key (once)
 

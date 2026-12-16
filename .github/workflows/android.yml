@@ -1,7 +1,10 @@
 name: Android build
 
-# Run it from the Actions tab ("Run workflow"), or push a version tag:
+# A version tag publishes a GitHub Release with the APK attached:
 #   git tag v1.0.0 && git push origin v1.0.0
+# A tag with a suffix (v1.1.0-beta.1) makes a pre-release.
+# "Run workflow" on the Actions tab makes a test build instead: the APK is
+# attached to the run only, for 30 days.
 on:
   workflow_dispatch:
   push:
@@ -15,11 +18,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      # To publish releases. Nothing else in the repo can be changed.
+      contents: write
     env:
       # Each build gets a higher version code, as Google Play requires.
       VERSION_CODE: ${{ github.run_number }}
-      # v1.2.0 from a tag; otherwise 1.0.<run>.
-      VERSION_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('1.0.{0}', github.run_number) }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -33,6 +37,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
       - run: npm ci
 
+      # 1.2.0 from the tag v1.2.0; otherwise 1.0.<run>.
+      - name: Version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            name="${GITHUB_REF_NAME#v}"
+          else
+            name="1.0.$GITHUB_RUN_NUMBER"
+          fi
+          echo "VERSION_NAME=$name" >> "$GITHUB_ENV"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
       # The release key comes from repository secrets and only ever exists
       # on the runner. Without it the build is signed with the debug key.
       - name: Release key
@@ -41,10 +57,12 @@ jobs:
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
             echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: signing with the debug key. Fine for testing; Google Play will not accept it."
+            echo "SIGNING_KEY=debug" >> "$GITHUB_ENV"
             exit 0
           fi
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY=release" >> "$GITHUB_ENV"
 
       # Phones only (ARM): skipping the x86 emulator builds halves the time.
       - name: Build APK
@@ -58,27 +76,58 @@ jobs:
           -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
           --no-daemon
 
-      - name: Name the outputs
-        run: |
-          mkdir dist
-          cp android/app/build/outputs/apk/release/app-release.apk "dist/lists-$VERSION_NAME.apk"
-          key=debug
-          if [ -n "${ANDROID_KEYSTORE_PATH:-}" ]; then key=release; fi
-          {
-            echo "### Android build $VERSION_NAME (version code $VERSION_CODE)"
-            echo ""
-            echo "Signed with the $key key."
-            echo "Download \`android-$VERSION_NAME\` below and install the APK on a phone."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: android-${{ env.VERSION_NAME }}
-          path: dist/
-          retention-days: 30
-          if-no-files-found: error
-
       # The key file is removed even though the runner is thrown away.
       - name: Remove release key
         if: always()
         run: rm -f "$RUNNER_TEMP/release.keystore"
+
+      - name: Name the APK
+        run: |
+          mkdir dist
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/lists-$VERSION_NAME.apk"
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk="dist/lists-$VERSION_NAME.apk"
+          notes="Install: open this page on an Android phone and tap **lists-$VERSION_NAME.apk**."
+          if [ "$SIGNING_KEY" = debug ]; then
+            notes="$notes"$'\n\n'"Signed with the debug key: fine for testing, not for Google Play."
+          fi
+          prerelease=false
+          case "$GITHUB_REF_NAME" in *-*) prerelease=true ;; esac
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # Re-run of the same tag: replace the APK.
+            gh release upload "$GITHUB_REF_NAME" "$apk" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$apk" \
+              --verify-tag --generate-notes --notes "$notes" \
+              --prerelease="$prerelease"
+          fi
+          url=$(gh release view "$GITHUB_REF_NAME" --json url --jq .url)
+          {
+            echo "### Android release $VERSION_NAME (version code $VERSION_CODE)"
+            echo ""
+            echo "Signed with the $SIGNING_KEY key. Published at $url"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test build
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-${{ steps.version.outputs.name }}
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Test build summary
+        if: github.ref_type != 'tag'
+        run: |
+          {
+            echo "### Android test build $VERSION_NAME (version code $VERSION_CODE)"
+            echo ""
+            echo "Signed with the $SIGNING_KEY key. Download \`android-$VERSION_NAME\` below and install the APK on a phone."
+            echo "Push a version tag (git tag v1.0.0) to publish a release instead."
+          } >> "$GITHUB_STEP_SUMMARY"
