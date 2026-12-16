@@ -109,7 +109,7 @@ test('a new user signs in with a code, names themselves, and sees their lists', 
   await press(app, 'Lists ›');
   expect(hasText(app, 'Sign in')).toBe(true);
 
-  await type(app, 'Email or phone number', 'New@Example.com ');
+  await type(app, 'Email address', 'New@Example.com ');
   await press(app, 'Send code');
   expect(requests[0]).toEqual({
     path: '/auth/start',

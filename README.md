@@ -138,7 +138,7 @@ cd worker && cp .dev.vars.example .dev.vars   # once; fill in the random values
 npm run dev                                   # http://localhost:8787
 ```
 
-- **Sign-in:** with an email address or a mobile number (with its country code). The server sends a six-digit code by email (Resend) or SMS (Twilio). New accounts are asked for a name. The session is kept in the iOS Keychain or Android Keystore. Sign out under **Profile → Account**.
+- **Sign-in:** with an email address; the server sends a six-digit code by email (Resend). Sign-in by mobile number (SMS through Twilio) is built but switched off for now: see `PHONE_SIGN_IN` in the [worker README](worker/README.md). New accounts are asked for a name. The session is kept in the iOS Keychain or Android Keystore. Sign out under **Profile → Account**.
 - **Local server:** `npm run dev` in `worker/` sends nothing: the code shows on the sign-in screen and in the terminal. Its accounts and lists are separate from the live ones.
 - **Sync servers** (`src/grocery/config.ts`): release builds always use the live Worker. Debug builds start on Local and can switch under **Profile → Developer · Sync server**. Each server has its own sign-in, and each account its own cached lists and offline changes on the phone.
 - On Local, the iOS simulator connects to `localhost` and the Android emulator to `10.0.2.2`. For a physical phone, use your computer's LAN address in `config.ts`.

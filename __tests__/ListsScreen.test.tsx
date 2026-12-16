@@ -433,7 +433,7 @@ test('sharing: invite, cancel an invite, remove someone', async () => {
 
   const invite = async (contact: string) => {
     await act(() =>
-      field(app, 'Email or phone number to invite').props.onChangeText(contact),
+      field(app, 'Email address to invite').props.onChangeText(contact),
     );
     await press(app, 'Invite');
   };
@@ -454,10 +454,10 @@ test('sharing: invite, cancel an invite, remove someone', async () => {
   expect(hasText(app, 'Could not send invite.')).toBe(true);
   // Submitting a blank address does nothing.
   await act(() =>
-    field(app, 'Email or phone number to invite').props.onChangeText(' '),
+    field(app, 'Email address to invite').props.onChangeText(' '),
   );
   await act(() =>
-    field(app, 'Email or phone number to invite').props.onSubmitEditing(),
+    field(app, 'Email address to invite').props.onSubmitEditing(),
   );
   expect(mockStore.invite).toHaveBeenCalledTimes(4);
 

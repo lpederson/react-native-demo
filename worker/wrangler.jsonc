@@ -16,7 +16,10 @@
   ],
   "vars": {
     // Sender for sign-in emails; the domain must be verified in Resend.
-    "EMAIL_FROM": "Lists <signin@example.com>"
+    "EMAIL_FROM": "Lists <signin@example.com>",
+    // Phone sign-in and invites (Twilio). Off until the Twilio account and
+    // its secrets are set up; then set it to "true".
+    "PHONE_SIGN_IN": "false"
   },
   "observability": { "enabled": true }
 }

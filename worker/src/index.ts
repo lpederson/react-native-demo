@@ -76,16 +76,35 @@ function codeHash(env: Env, hashOfContact: string, code: string) {
   return keyedHash(env.PII_PEPPER, `code:${hashOfContact}:${code}`);
 }
 
-function requireContact(value: unknown): Contact {
+const phoneSignIn = (env: Env) => env.PHONE_SIGN_IN === 'true';
+
+/**
+ * The email or phone number in a request. `phoneRefused` is the answer
+ * when phone sign-in is off; leave it out where any contact will do.
+ */
+function requireContact(
+  env: Env,
+  value: unknown,
+  phoneRefused?: string,
+): Contact {
   const contact = parseContact(value);
+  const phones = phoneSignIn(env) || phoneRefused === undefined;
   if (!contact) {
     throw new HttpError(
       400,
-      'Enter an email address, or a phone number with its country code (+1 …)',
+      phones
+        ? 'Enter an email address, or a phone number with its country code (+1 …)'
+        : 'Enter an email address',
     );
+  }
+  if (contact.kind === 'phone' && !phones) {
+    throw new HttpError(400, phoneRefused);
   }
   return contact;
 }
+
+const PHONE_SIGN_IN_OFF =
+  'Signing in with a phone number is not available yet. Use your email address.'
 
 /**
  * Dev mode (worker/.dev.vars) prints codes instead of sending them. It is
@@ -109,7 +128,11 @@ async function requireSession(
 }
 
 async function startSignIn(request: Request, env: Env, url: URL) {
-  const contact = requireContact((await readJson(request)).contact);
+  const contact = requireContact(
+    env,
+    (await readJson(request)).contact,
+    PHONE_SIGN_IN_OFF,
+  );
   const hash = await contactHash(env, contact);
   if (!(await directory(env).allowSend(hash))) {
     throw new HttpError(429, 'Too many codes. Try again in an hour.');
@@ -130,7 +153,7 @@ async function startSignIn(request: Request, env: Env, url: URL) {
 
 async function verifySignIn(request: Request, env: Env, url: URL) {
   const body = await readJson(request);
-  const contact = requireContact(body.contact);
+  const contact = requireContact(env, body.contact, PHONE_SIGN_IN_OFF);
   const code = typeof body.code === 'string' ? body.code.trim() : '';
   if (!/^\d{6}$/.test(code)) {
     throw new HttpError(400, 'The code is 6 digits');
@@ -171,7 +194,11 @@ async function verifySignIn(request: Request, env: Env, url: URL) {
 
 async function invite(request: Request, env: Env, listId: string) {
   const session = await requireSession(request, env);
-  const contact = requireContact((await readJson(request)).contact);
+  const contact = requireContact(
+    env,
+    (await readJson(request)).contact,
+    'Inviting by phone number is not available yet. Use their email address.',
+  );
   const hash = await contactHash(env, contact);
   const existingUser = await directory(env).findUserByContact(hash);
   const newInvite: Invite = {
@@ -222,7 +249,7 @@ async function admin(request: Request, env: Env, path: string) {
     return json({ lists: await lists(env).importData(body) });
   }
   if (path === '/admin/claim' && request.method === 'POST') {
-    const contact = requireContact((await readJson(request)).contact);
+    const contact = requireContact(env, (await readJson(request)).contact);
     const owner = await directory(env).findUserByContact(
       await contactHash(env, contact),
     );

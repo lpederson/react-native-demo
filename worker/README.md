@@ -71,8 +71,14 @@ One-time setup:
 
 Then deploy, with `npm run deploy`.
 
-Email or SMS can be left out: signing in with that kind of address then
-says "Email sign-in is not set up on the server" (or "Phone sign-in…").
+Phone sign-in is **off** for now (`PHONE_SIGN_IN` is `"false"` in
+`wrangler.jsonc`): phone numbers are refused for sign-in and invites, and the
+app asks for an email address only. To turn it on once the Twilio secrets
+are set, make it `"true"` here and set `PHONE_SIGN_IN = true` in the app's
+`src/grocery/config.ts`, then deploy and ship a new app build.
+
+Without the Resend secrets, email sign-in says "Email sign-in is not set up
+on the server"; with phones on but no Twilio secrets, "Phone sign-in…".
 
 ### Lists from before sign-in
 

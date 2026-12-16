@@ -16,19 +16,24 @@ const PORT = 8790 + Math.floor(Math.random() * 100);
 const ADMIN = 'test-admin-token';
 const base = `http://localhost:${PORT}`;
 
-let wrangler;
-let stateDir;
 const sockets = [];
+let worker;
 
-before(async () => {
-  stateDir = await mkdtemp(path.join(tmpdir(), 'lists-worker-'));
-  const vars = {
+/**
+ * Starts `wrangler dev` on `port` with its own empty storage. Phone
+ * sign-in is on unless `vars` turns it off.
+ */
+async function startWorker(port, vars = {}) {
+  const stateDir = await mkdtemp(path.join(tmpdir(), 'lists-worker-'));
+  const allVars = {
     AUTH_DEV_MODE: 'true',
     PII_PEPPER: 'test-pepper',
     DATA_KEY: Buffer.alloc(32, 7).toString('base64'),
     ADMIN_TOKEN: ADMIN,
+    PHONE_SIGN_IN: 'true',
+    ...vars,
   };
-  wrangler = spawn(
+  const child = spawn(
     'npx',
     [
       'wrangler',
@@ -36,12 +41,12 @@ before(async () => {
       '--ip',
       'localhost',
       '--port',
-      String(PORT),
+      String(port),
       '--inspector-port',
-      String(PORT + 1000),
+      String(port + 1000),
       '--persist-to',
       stateDir,
-      ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
+      ...Object.entries(allVars).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
       '--show-interactive-dev-session=false',
     ],
     // Its own process group, so teardown can stop npx, wrangler and workerd
@@ -61,41 +66,52 @@ before(async () => {
         resolve();
       }
     };
-    wrangler.stdout.on('data', onData);
-    wrangler.stderr.on('data', onData);
-    wrangler.on('exit', code =>
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.on('exit', code =>
       reject(new Error(`wrangler dev exited (${code}):\n${output}`)),
     );
   });
-});
+  return {
+    base: `http://localhost:${port}`,
+    stateDir,
+    async stop() {
+      await stopProcessGroup(child);
+      await rm(stateDir, { recursive: true, force: true });
+    },
+  };
+}
 
-after(async () => {
-  sockets.forEach(socket => socket.close());
-  await stopWrangler();
-  await rm(stateDir, { recursive: true, force: true });
-});
-
-/** Stops the whole wrangler process group, forcing it after 5 seconds. */
-async function stopWrangler() {
-  if (!wrangler || wrangler.exitCode !== null) {
+/** Stops a whole process group, forcing it after 5 seconds. */
+async function stopProcessGroup(child) {
+  if (child.exitCode !== null) {
     return;
   }
   const signalGroup = signal => {
     try {
-      process.kill(-wrangler.pid, signal);
+      process.kill(-child.pid, signal);
     } catch {
       // Already gone.
     }
   };
-  const exited = new Promise(resolve => wrangler.once('close', resolve));
+  const exited = new Promise(resolve => child.once('close', resolve));
   signalGroup('SIGTERM');
   const timer = setTimeout(() => signalGroup('SIGKILL'), 5_000);
   await exited;
   clearTimeout(timer);
 }
 
-async function call(method, route, { token, body } = {}) {
-  const response = await fetch(base + route, {
+before(async () => {
+  worker = await startWorker(PORT);
+});
+
+after(async () => {
+  sockets.forEach(socket => socket.close());
+  await worker?.stop();
+});
+
+async function call(method, route, { token, body, to = base } = {}) {
+  const response = await fetch(to + route, {
     method,
     headers: {
       ...(token && { Authorization: `Bearer ${token}` }),
@@ -121,8 +137,8 @@ async function signIn(contact, name) {
   return { token, user: { id: user.id, name } };
 }
 
-async function connect(token) {
-  const socket = new WebSocket(`ws://localhost:${PORT}/sync`, {
+async function connect(token, to = base) {
+  const socket = new WebSocket(`${to.replace(/^http/, 'ws')}/sync`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   sockets.push(socket);
@@ -416,7 +432,7 @@ test('no email, phone or name is stored in plain text', async () => {
       }
     }
   };
-  await walk(stateDir);
+  await walk(worker.stateDir);
   assert.ok(files.length > 0);
   const secrets = [
     'alice@example.com',
@@ -433,8 +449,69 @@ test('no email, phone or name is stored in plain text', async () => {
     for (const secret of secrets) {
       assert.ok(
         !content.includes(secret),
-        `${secret} found in ${path.relative(stateDir, file)}`,
+        `${secret} found in ${path.relative(worker.stateDir, file)}`,
       );
     }
   }
+});
+
+describe('with phone sign-in off', () => {
+  let off;
+  before(async () => {
+    off = await startWorker(PORT + 2, { PHONE_SIGN_IN: 'false' });
+  });
+  after(async () => {
+    await off?.stop();
+  });
+
+  test('phone numbers are refused for sign-in and invites; email works', async () => {
+    const to = off.base;
+    const phoneStart = await call('POST', '/auth/start', {
+      to,
+      body: { contact: '+1 555 444 5555' },
+    });
+    assert.equal(phoneStart.status, 400);
+    assert.match(phoneStart.body.error, /phone number is not available yet/);
+    const phoneVerify = await call('POST', '/auth/verify', {
+      to,
+      body: { contact: '+15554445555', code: '123456' },
+    });
+    assert.equal(phoneVerify.status, 400);
+
+    const nonsense = await call('POST', '/auth/start', {
+      to,
+      body: { contact: 'not an address' },
+    });
+    assert.equal(nonsense.body.error, 'Enter an email address');
+
+    const started = await call('POST', '/auth/start', {
+      to,
+      body: { contact: 'dana@example.com' },
+    });
+    assert.equal(started.status, 200);
+    const verified = await call('POST', '/auth/verify', {
+      to,
+      body: { contact: 'dana@example.com', code: started.body.devCode },
+    });
+    assert.equal(verified.status, 200);
+
+    const listId = 'dana-list';
+    const socket = await connect(verified.body.token, to);
+    await socket.acked(
+      socket.act({ type: 'createList', id: listId, name: 'Dana', by: {} }),
+    );
+    const byPhone = await call('POST', `/lists/${listId}/invites`, {
+      to,
+      token: verified.body.token,
+      body: { contact: '+15556667777' },
+    });
+    assert.equal(byPhone.status, 400);
+    assert.match(byPhone.body.error, /Inviting by phone number/);
+    const byEmail = await call('POST', `/lists/${listId}/invites`, {
+      to,
+      token: verified.body.token,
+      body: { contact: 'eli@example.com' },
+    });
+    assert.equal(byEmail.status, 200);
+  });
 });

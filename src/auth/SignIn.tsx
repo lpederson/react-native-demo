@@ -10,7 +10,22 @@ import {
 
 import { useColors } from '../theme';
 import { ApiError, startSignIn, verifySignIn } from './api';
+import { PHONE_SIGN_IN } from '../grocery/config';
 import { useAuth } from './AuthContext';
+
+const CONTACT_TEXT = PHONE_SIGN_IN
+  ? {
+      label: 'Email or phone number',
+      hint: "Enter your email address, or your mobile number with its country code (like +1 555 123 4567). We'll send you a code.",
+      placeholder: 'you@example.com or +1 555…',
+      change: 'Use a different email or number',
+    }
+  : {
+      label: 'Email address',
+      hint: "Enter your email address. We'll send you a code.",
+      placeholder: 'you@example.com',
+      change: 'Use a different email',
+    };
 
 type Step =
   | { step: 'contact' }
@@ -115,17 +130,16 @@ export default function SignIn() {
         <>
           <Text style={[styles.title, { color: colors.text }]}>Sign in</Text>
           <Text style={[styles.hint, { color: colors.muted }]}>
-            Enter your email address, or your mobile number with its country
-            code (like +1 555 123 4567). We'll send you a code.
+            {CONTACT_TEXT.hint}
           </Text>
           <TextInput
-            accessibilityLabel="Email or phone number"
+            accessibilityLabel={CONTACT_TEXT.label}
             value={contact}
             onChangeText={value => {
               setContact(value);
               setError(null);
             }}
-            placeholder="you@example.com or +1 555…"
+            placeholder={CONTACT_TEXT.placeholder}
             placeholderTextColor={colors.muted}
             autoCapitalize="none"
             autoCorrect={false}
@@ -192,7 +206,7 @@ export default function SignIn() {
             style={styles.link}
           >
             <Text style={[styles.linkText, { color: colors.accent }]}>
-              Use a different email or number
+              {CONTACT_TEXT.change}
             </Text>
           </Pressable>
         </>

@@ -11,8 +11,23 @@ import {
 } from 'react-native';
 
 import { ApiError } from '../../auth/api';
+import { PHONE_SIGN_IN } from '../config';
 import { useColors } from '../../theme';
 import type { GroceryList } from '../core/types';
+
+const INVITE_TEXT = PHONE_SIGN_IN
+  ? {
+      label: 'Email or phone number to invite',
+      placeholder: 'Email or +1 555…',
+      footnote:
+        'They sign in to the app with this email or number to see the list. Nothing is sent to them, so let them know.',
+    }
+  : {
+      label: 'Email address to invite',
+      placeholder: 'Email address',
+      footnote:
+        'They sign in to the app with this email address to see the list. Nothing is sent to them, so let them know.',
+    };
 
 interface Props {
   list: GroceryList;
@@ -165,13 +180,13 @@ export default function ShareView({
       </Text>
       <View style={styles.inviteRow}>
         <TextInput
-          accessibilityLabel="Email or phone number to invite"
+          accessibilityLabel={INVITE_TEXT.label}
           value={contact}
           onChangeText={value => {
             setContact(value);
             setMessage(null);
           }}
-          placeholder="Email or +1 555…"
+          placeholder={INVITE_TEXT.placeholder}
           placeholderTextColor={colors.muted}
           autoCapitalize="none"
           autoCorrect={false}
@@ -210,9 +225,7 @@ export default function ShareView({
         ]}
       >
         {message?.text ??
-          (connected
-            ? 'They sign in to the app with this email or number to see the list. Nothing is sent to them, so let them know.'
-            : 'Inviting needs a connection.')}
+          (connected ? INVITE_TEXT.footnote : 'Inviting needs a connection.')}
       </Text>
 
       {!isOwner && (

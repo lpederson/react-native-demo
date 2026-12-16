@@ -54,6 +54,12 @@ export const SERVERS: Record<ServerTarget, ServerConfig> = {
   },
 };
 
+/**
+ * Sign-in and invites by phone number. Off until the server's Twilio setup
+ * is done: keep it in step with PHONE_SIGN_IN in worker/wrangler.jsonc.
+ */
+export const PHONE_SIGN_IN = false;
+
 /** Whether this build may use a server other than the live one. */
 export const CAN_SWITCH_SERVER = __DEV__;
 const DEFAULT_TARGET: ServerTarget = __DEV__ ? 'local' : 'live';

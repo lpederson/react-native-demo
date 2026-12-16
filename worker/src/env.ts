@@ -18,6 +18,11 @@ export interface Env {
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
   TWILIO_VERIFY_SERVICE_SID?: string;
+  /**
+   * "true" lets people sign in and be invited by phone number (needs the
+   * Twilio secrets). Anything else, or unset, allows email only.
+   */
+  PHONE_SIGN_IN?: string;
 
   /**
    * "true" only in worker/.dev.vars: codes are printed and returned instead
