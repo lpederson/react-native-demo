@@ -341,7 +341,7 @@ test('a list: rename it, add, rename and delete items, and go shopping', async (
 
   const addBox = app.root.find(
     node =>
-      node.props.placeholder === 'Add items, separated by commas' &&
+      node.props.placeholder === 'Add items, e.g. milk eggs bread' &&
       node.props.onChangeText,
   );
   await act(() => addBox.props.onChangeText('bananas, apples'));

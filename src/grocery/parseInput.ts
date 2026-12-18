@@ -1,10 +1,17 @@
+import type { InputSource } from './core/types';
+
 /**
- * Splits typed text into item names: one item per comma, semicolon or line.
- * "milk, eggs\nbread" -> ["milk", "eggs", "bread"].
+ * Splits text into item names. Typed text has one item per word, comma,
+ * semicolon or line: "milk eggs, bread" -> ["milk", "eggs", "bread"].
+ * Spoken text (already comma-separated by transcriptToDraft) splits only on
+ * those separators, so "ice cream" stays one item.
  */
-export function parseItemNames(text: string): string[] {
+export function parseItemNames(
+  text: string,
+  source: InputSource = 'text',
+): string[] {
   return text
-    .split(/[,;\n]/)
+    .split(source === 'voice' ? /[,;\n]/ : /[\s,;]+/)
     .map(part =>
       part
         .trim()
@@ -15,12 +22,10 @@ export function parseItemNames(text: string): string[] {
 }
 
 /**
- * Turns a spoken phrase into the comma-separated text shown in the input box
- * for review before adding. Speech recognizers rarely produce commas, so
- * spoken joiners ("and", "then", "also") become separators:
- * "add milk eggs and bread" -> "milk eggs, bread". Names that contain "and"
- * ("mac and cheese") get split too, which is why the result is reviewed
- * rather than added straight away.
+ * Turns a spoken phrase into comma-separated items. Speech recognizers
+ * rarely produce commas, so spoken joiners ("and", "then", "also") become
+ * separators: "add milk eggs and bread" -> "milk eggs, bread". Names that
+ * contain "and" ("mac and cheese") get split too; rename them afterwards.
  */
 export function transcriptToDraft(transcript: string): string {
   const cleaned = transcript
@@ -28,5 +33,5 @@ export function transcriptToDraft(transcript: string): string {
     .replace(/^(please\s+)?(add|get|buy)\s+/i, '')
     .replace(/\s+(and|then|also|plus)\s+/gi, ', ')
     .replace(/[.!?]+$/, '');
-  return parseItemNames(cleaned).join(', ');
+  return parseItemNames(cleaned, 'voice').join(', ');
 }

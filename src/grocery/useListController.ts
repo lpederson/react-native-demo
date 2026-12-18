@@ -15,7 +15,7 @@ export function useListController(store: GroceryStore, listId: string) {
   /** Adds every item in the text; returns how many names were found. */
   const addItems = useCallback(
     (text: string, source: InputSource): number => {
-      const names = parseItemNames(text);
+      const names = parseItemNames(text, source);
       if (person && names.length) {
         client.dispatch({
           type: 'addItems',

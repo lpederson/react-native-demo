@@ -7,9 +7,9 @@ import { useSpeechInput } from '../useSpeechInput';
 import { useColors } from '../../theme';
 
 /**
- * Text box with a microphone. Speech fills the box ("milk and eggs" becomes
- * "milk, eggs") so the transcription can be fixed before it is added for
- * everyone.
+ * Text box with a microphone. Typed words are separate items. While
+ * someone speaks, the box shows what was heard ("milk and eggs" becomes
+ * "milk, eggs"); when they finish, it is added for everyone.
  */
 export default function AddItemBar({
   onAdd,
@@ -22,12 +22,33 @@ export default function AddItemBar({
   // Text typed before the mic was tapped; speech is appended to it.
   const textBeforeSpeech = useRef('');
 
-  const speech = useSpeechInput(transcript => {
-    const draft = transcriptToDraft(transcript);
-    const before = textBeforeSpeech.current.trim();
-    setText(before && draft ? `${before}, ${draft}` : before || draft);
-    setSource('voice');
-  });
+  const clear = () => {
+    setText('');
+    setSource('text');
+  };
+
+  const speech = useSpeechInput(
+    transcript => {
+      const draft = transcriptToDraft(transcript);
+      const before = textBeforeSpeech.current.trim();
+      setText(before && draft ? `${before}, ${draft}` : before || draft);
+      setSource('voice');
+    },
+    // Finished speaking: add what was typed first, then what was said.
+    transcript => {
+      const draft = transcriptToDraft(transcript);
+      if (!draft) {
+        return;
+      }
+      const before = textBeforeSpeech.current.trim();
+      if (before) {
+        onAdd(before, 'text');
+      }
+      onAdd(draft, 'voice');
+      textBeforeSpeech.current = '';
+      clear();
+    },
+  );
 
   const toggleMic = () => {
     if (speech.listening) {
@@ -40,11 +61,11 @@ export default function AddItemBar({
 
   const submit = () => {
     if (speech.listening) {
-      speech.stop();
+      // Added here, so the recognizer's final result must not add it again.
+      speech.cancel();
     }
     if (onAdd(text, source) > 0) {
-      setText('');
-      setSource('text');
+      clear();
     }
   };
 
@@ -60,7 +81,7 @@ export default function AddItemBar({
             }
           }}
           placeholder={
-            speech.listening ? 'Listening…' : 'Add items, separated by commas'
+            speech.listening ? 'Listening…' : 'Add items, e.g. milk eggs bread'
           }
           placeholderTextColor={colors.muted}
           returnKeyType="done"

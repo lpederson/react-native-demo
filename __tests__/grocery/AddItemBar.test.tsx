@@ -12,6 +12,7 @@ import AddItemBar from '../../src/grocery/components/AddItemBar';
 const voice = Voice as unknown as {
   start: jest.Mock;
   stop: jest.Mock;
+  cancel: jest.Mock;
   destroy: jest.Mock;
   removeAllListeners: jest.Mock;
   isAvailable: jest.Mock;
@@ -79,7 +80,7 @@ test('keeps the text when nothing could be added', async () => {
   await act(() => app.unmount());
 });
 
-test('speech fills the box after what was typed, as voice input', async () => {
+test('shows what is heard; adding early cancels, so nothing is added twice', async () => {
   const { app, onAdd, input, mic } = await setup();
   await act(() => input().props.onChangeText('bread'));
   await act(() => mic().props.onPress());
@@ -93,30 +94,87 @@ test('speech fills the box after what was typed, as voice input', async () => {
   await act(() => voice.onSpeechResults({ value: [] }));
   expect(input().props.value).toBe('bread, milk, eggs');
 
-  // Adding while listening stops the recognizer.
   await act(() => input().props.onSubmitEditing());
-  expect(voice.stop).toHaveBeenCalled();
+  expect(voice.cancel).toHaveBeenCalled();
+  expect(onAdd).toHaveBeenCalledTimes(1);
   expect(onAdd).toHaveBeenCalledWith('bread, milk, eggs', 'voice');
+  // The recognizer's late final result is ignored.
+  await act(() => voice.onSpeechResults({ value: ['milk and eggs'] }));
+  await act(() => voice.onSpeechEnd());
+  expect(onAdd).toHaveBeenCalledTimes(1);
+  expect(input().props.value).toBe('');
+
   await act(() => app.unmount());
   expect(voice.destroy).toHaveBeenCalled();
   expect(voice.removeAllListeners).toHaveBeenCalled();
 });
 
-test('the mic button stops listening, and so does the end of speech', async () => {
-  const { app, input, mic } = await setup();
+test('Android: the final result is added once speech has finished', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android');
+  jest
+    .spyOn(PermissionsAndroid, 'request')
+    .mockResolvedValue(PermissionsAndroid.RESULTS.GRANTED);
+  const { app, onAdd, input, mic } = await setup();
+  await act(() => input().props.onChangeText('bread rolls'));
   await act(() => mic().props.onPress());
-  await act(() => voice.onSpeechResults({ value: ['apples'] }));
-  expect(input().props.value).toBe('apples');
-  voice.stop.mockRejectedValueOnce(new Error('already stopped'));
-  await act(() => mic().props.onPress());
+  await act(() => voice.onSpeechPartialResults({ value: ['milk and'] }));
+  // Android ends speech first; the final words come after.
+  await act(() => voice.onSpeechEnd());
+  expect(onAdd).not.toHaveBeenCalled();
   expect(mic().props.accessibilityLabel).toBe('Speak');
 
+  await act(() => voice.onSpeechResults({ value: ['milk and eggs'] }));
+  // What was typed first is typed text: split on spaces by the parser.
+  expect(onAdd).toHaveBeenNthCalledWith(1, 'bread rolls', 'text');
+  expect(onAdd).toHaveBeenNthCalledWith(2, 'milk, eggs', 'voice');
+  expect(input().props.value).toBe('');
+
+  // A stray repeat of the result adds nothing more.
+  await act(() => voice.onSpeechResults({ value: ['milk and eggs'] }));
+  expect(onAdd).toHaveBeenCalledTimes(2);
+  await act(() => app.unmount());
+  jest.restoreAllMocks();
+});
+
+test('iOS: what was heard is added when listening stops', async () => {
+  const { app, onAdd, input, mic } = await setup();
+  await act(() => mic().props.onPress());
+  // iOS sends results on every change: not finished yet.
+  await act(() => voice.onSpeechResults({ value: ['apples'] }));
+  expect(onAdd).not.toHaveBeenCalled();
+  expect(input().props.value).toBe('apples');
+
+  voice.stop.mockRejectedValueOnce(new Error('already stopped'));
+  await act(() => mic().props.onPress());
+  expect(voice.stop).toHaveBeenCalled();
+  await act(() => voice.onSpeechResults({ value: ['apples and pears'] }));
+  await act(() => voice.onSpeechEnd());
+  expect(onAdd).toHaveBeenCalledTimes(1);
+  expect(onAdd).toHaveBeenCalledWith('apples, pears', 'voice');
+  expect(input().props.value).toBe('');
+  expect(mic().props.accessibilityLabel).toBe('Speak');
+  await act(() => app.unmount());
+});
+
+test('nothing is added when nothing was heard, or after an error', async () => {
+  const { app, onAdd, input, mic } = await setup();
   await act(() => mic().props.onPress());
   await act(() => voice.onSpeechEnd());
-  expect(mic().props.accessibilityLabel).toBe('Speak');
+  expect(onAdd).not.toHaveBeenCalled();
+
+  // An error keeps what was heard in the box, to add by hand.
+  await act(() => mic().props.onPress());
+  await act(() => voice.onSpeechPartialResults({ value: ['cheese'] }));
+  await act(() => voice.onSpeechError({ error: { message: '2/Network' } }));
+  await act(() => voice.onSpeechEnd());
+  expect(onAdd).not.toHaveBeenCalled();
+  expect(input().props.value).toBe('cheese');
 
   // Clearing the box makes the next entry typed again.
   await act(() => input().props.onChangeText(''));
+  await act(() => input().props.onChangeText('x y'));
+  await act(() => input().props.onSubmitEditing());
+  expect(onAdd).toHaveBeenCalledWith('x y', 'text');
   await act(() => app.unmount());
 });
 

@@ -13,6 +13,7 @@ jest.mock('@react-native-voice/voice', () => ({
   default: {
     start: jest.fn(() => Promise.resolve()),
     stop: jest.fn(() => Promise.resolve()),
+    cancel: jest.fn(() => Promise.resolve()),
     destroy: jest.fn(() => Promise.resolve()),
     removeAllListeners: jest.fn(),
     isAvailable: jest.fn(() => Promise.resolve(1)),
