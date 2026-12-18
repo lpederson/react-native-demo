@@ -106,7 +106,6 @@ test('a new user signs in with a code, names themselves, and sees their lists', 
   await act(() => {
     app = ReactTestRenderer.create(<App />);
   });
-  await press(app, 'Lists ›');
   expect(hasText(app, 'Sign in')).toBe(true);
 
   await type(app, 'Email address', 'New@Example.com ');

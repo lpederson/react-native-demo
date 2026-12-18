@@ -44,10 +44,15 @@ interface HeaderAction {
 }
 
 /**
- * The user's lists: an overview, each list, its history and who it is
- * shared with. Asks the user to sign in (and name themselves) first.
+ * The app's home screen. The user's lists: an overview, each list, its
+ * history and who it is shared with. Asks the user to sign in (and name
+ * themselves) first.
  */
-export default function ListsScreen({ onBack }: { onBack: () => void }) {
+export default function ListsScreen({
+  onOpenProfile,
+}: {
+  onOpenProfile: () => void;
+}) {
   const auth = useAuth();
 
   if (auth.session?.user.name) {
@@ -56,7 +61,7 @@ export default function ListsScreen({ onBack }: { onBack: () => void }) {
       <SignedInLists
         key={`${auth.server.target}:${auth.session.user.id}`}
         session={auth.session}
-        onBack={onBack}
+        onOpenProfile={onOpenProfile}
       />
     );
   }
@@ -70,7 +75,11 @@ export default function ListsScreen({ onBack }: { onBack: () => void }) {
     body = <NamePrompt onSave={auth.setName} />;
   }
   return (
-    <Frame backLabel="Dashboard" onBack={onBack} title="Lists">
+    <Frame
+      onBack={() => false}
+      title="Lists"
+      actions={[{ label: 'Profile', onPress: onOpenProfile }]}
+    >
       {body}
     </Frame>
   );
@@ -78,10 +87,10 @@ export default function ListsScreen({ onBack }: { onBack: () => void }) {
 
 function SignedInLists({
   session,
-  onBack,
+  onOpenProfile,
 }: {
   session: Session;
-  onBack: () => void;
+  onOpenProfile: () => void;
 }) {
   const colors = useColors();
   const auth = useAuth();
@@ -144,6 +153,7 @@ function SignedInLists({
     }
   }, [listMissing]);
 
+  /** Returns false at the top, so Android's back button leaves the app. */
   const goBack = () => {
     if (route.view === 'trip') {
       setRoute(
@@ -160,8 +170,9 @@ function SignedInLists({
     } else if (editing) {
       setEditing(false);
     } else {
-      onBack();
+      return false;
     }
+    return true;
   };
 
   const connection = store.connected
@@ -176,7 +187,7 @@ function SignedInLists({
     ? `${store.server.shortLabel} · ${connection}`
     : connection;
 
-  let backLabel = 'Dashboard';
+  let backLabel: string | undefined;
   let title = 'Lists';
   let onRenameTitle: ((name: string) => void) | undefined;
   const actions: HeaderAction[] = [];
@@ -193,6 +204,7 @@ function SignedInLists({
         onPress: () => setEditing(!editing),
       });
     }
+    actions.push({ label: 'Profile', onPress: onOpenProfile });
   } else if (route.view === 'allHistory') {
     backLabel = 'Lists';
     title = 'History';
@@ -336,8 +348,10 @@ function Frame({
   status,
   children,
 }: {
-  backLabel: string;
-  onBack: () => void;
+  /** Shows a back link; leave it out at the top. */
+  backLabel?: string;
+  /** Also gets Android's back button; returns false to let it through. */
+  onBack: () => boolean;
   title: string;
   /** Makes the title a field: tap it to rename. */
   onRenameTitle?: (name: string) => void;
@@ -352,12 +366,8 @@ function Frame({
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
   useEffect(() => {
-    const subscription = BackHandler.addEventListener(
-      'hardwareBackPress',
-      () => {
-        onBackRef.current();
-        return true;
-      },
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () =>
+      onBackRef.current(),
     );
     return () => subscription.remove();
   }, []);
@@ -370,14 +380,19 @@ function Frame({
       style={[styles.container, { backgroundColor: colors.background }]}
     >
       <View style={styles.header}>
-        <Pressable accessibilityRole="button" onPress={onBack} hitSlop={10}>
-          <Text
-            numberOfLines={1}
-            style={[styles.headerLink, { color: colors.accent }]}
-          >
-            ‹ {backLabel}
-          </Text>
-        </Pressable>
+        {backLabel === undefined ? (
+          // Keeps the actions on the right.
+          <View />
+        ) : (
+          <Pressable accessibilityRole="button" onPress={onBack} hitSlop={10}>
+            <Text
+              numberOfLines={1}
+              style={[styles.headerLink, { color: colors.accent }]}
+            >
+              ‹ {backLabel}
+            </Text>
+          </Pressable>
+        )}
         <View style={styles.actions}>
           {actions.map(action => (
             <Pressable

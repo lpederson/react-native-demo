@@ -24,13 +24,20 @@ beforeEach(async () => {
   await createAsyncStorage(STORAGE_NAME).clear();
 });
 
-test('shows the hello screen on first launch', async () => {
+// The lists screen is the only one with a Profile link.
+const onLists = (app: ReactTestRenderer.ReactTestRenderer) =>
+  hasText(app, 'Profile');
+const onWelcome = (app: ReactTestRenderer.ReactTestRenderer) =>
+  hasText(app, 'Get started');
+
+test('shows the welcome screen on first launch', async () => {
   const app = await renderApp();
-  expect(hasText(app, 'Hello, World!')).toBe(true);
-  expect(hasText(app, 'Dashboard')).toBe(false);
+  expect(onWelcome(app)).toBe(true);
+  expect(onLists(app)).toBe(false);
+  await ReactTestRenderer.act(async () => app.unmount());
 });
 
-test('Get started leaves the hello screen for the dashboard', async () => {
+test('Get started leaves the welcome screen for the lists', async () => {
   const app = await renderApp();
   const button = app.root.find(
     node =>
@@ -38,19 +45,19 @@ test('Get started leaves the hello screen for the dashboard', async () => {
       node.findAll(child => child.props.children === 'Get started').length > 0,
   );
   await ReactTestRenderer.act(async () => button.props.onPress());
-  expect(hasText(app, 'Dashboard')).toBe(true);
-  expect(hasText(app, 'Hello, World!')).toBe(false);
+  expect(onLists(app)).toBe(true);
+  expect(onWelcome(app)).toBe(false);
   await ReactTestRenderer.act(async () => app.unmount());
 });
 
-test('shows the dashboard on every launch after the first', async () => {
+test('opens on the lists on every launch after the first', async () => {
   const done = await renderApp();
   await ReactTestRenderer.act(async () => done.unmount());
 
   for (let launch = 0; launch < 2; launch++) {
     const app = await renderApp();
-    expect(hasText(app, 'Dashboard')).toBe(true);
-    expect(hasText(app, 'Hello, World!')).toBe(false);
+    expect(onLists(app)).toBe(true);
+    expect(onWelcome(app)).toBe(false);
     await ReactTestRenderer.act(async () => app.unmount());
   }
 });

@@ -119,9 +119,7 @@ export default function ProfileScreen({ onBack }: { onBack: () => void }) {
     >
       <ScrollView contentContainerStyle={styles.content}>
         <Pressable accessibilityRole="button" onPress={onBack} hitSlop={10}>
-          <Text style={[styles.back, { color: colors.accent }]}>
-            ‹ Dashboard
-          </Text>
+          <Text style={[styles.back, { color: colors.accent }]}>‹ Lists</Text>
         </Pressable>
         <Text style={[styles.title, { color: colors.text }]}>Profile</Text>
 

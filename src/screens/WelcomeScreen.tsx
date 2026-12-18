@@ -8,8 +8,8 @@ import {
 
 import { useColors } from '../theme';
 
-/** Shown on the first launch only; "Get started" goes to the dashboard. */
-export default function HelloWorldScreen({
+/** Shown on the first launch only; "Get started" goes to the lists. */
+export default function WelcomeScreen({
   onContinue,
 }: {
   onContinue: () => void;
@@ -21,10 +21,10 @@ export default function HelloWorldScreen({
     <View
       style={[styles.container, isDarkMode ? styles.darkBg : styles.lightBg]}
     >
-      <Text style={[styles.title, isDarkMode && styles.lightText]}>
-        Hello, World!
+      <Text style={[styles.title, isDarkMode && styles.lightText]}>Lists</Text>
+      <Text style={styles.subtitle}>
+        Shopping lists you share with the people you shop with
       </Text>
-      <Text style={styles.subtitle}>Running on React Native</Text>
       <Pressable
         accessibilityRole="button"
         onPress={onContinue}
@@ -58,6 +58,8 @@ const styles = StyleSheet.create({
   lightText: { color: '#fff' },
   subtitle: {
     marginTop: 8,
+    marginHorizontal: 32,
+    textAlign: 'center',
     fontSize: 16,
     color: '#888',
   },

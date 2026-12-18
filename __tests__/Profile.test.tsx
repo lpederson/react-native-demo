@@ -32,18 +32,6 @@ async function pressText(
   await ReactTestRenderer.act(async () => target.props.onPress());
 }
 
-async function pressLabel(
-  renderer: ReactTestRenderer.ReactTestRenderer,
-  label: string,
-) {
-  const target = renderer.root.find(
-    node =>
-      typeof node.props.onPress === 'function' &&
-      node.props.accessibilityLabel === label,
-  );
-  await ReactTestRenderer.act(async () => target.props.onPress());
-}
-
 const setColorScheme = jest.spyOn(Appearance, 'setColorScheme');
 const keychain = require('react-native-keychain').__store as Map<
   string,
@@ -86,7 +74,7 @@ test('follows the system appearance until a choice is made', async () => {
 
 test('choosing dark applies it now and on every later launch', async () => {
   const app = await renderApp();
-  await pressLabel(app, 'Profile');
+  await pressText(app, 'Profile');
   await pressText(app, 'Dark');
   expect(setColorScheme).toHaveBeenLastCalledWith('dark');
   await ReactTestRenderer.act(async () => app.unmount());
@@ -99,7 +87,7 @@ test('choosing dark applies it now and on every later launch', async () => {
 
 test('going back to the system setting stops overriding it', async () => {
   const app = await renderApp();
-  await pressLabel(app, 'Profile');
+  await pressText(app, 'Profile');
   await pressText(app, 'Light');
   await pressText(app, 'Use system setting');
   expect(setColorScheme).toHaveBeenLastCalledWith('unspecified');
@@ -115,7 +103,7 @@ test('changing the name saves it on the server', async () => {
   });
 
   const app = await renderApp();
-  await pressLabel(app, 'Profile');
+  await pressText(app, 'Profile');
   const input = app.root.find(
     node =>
       node.props.accessibilityLabel === 'Your name' &&
@@ -146,7 +134,7 @@ test('signing out forgets the session on this phone', async () => {
     contactHint: 'l•••@example.com',
   });
   const app = await renderApp();
-  await pressLabel(app, 'Profile');
+  await pressText(app, 'Profile');
   const alert = jest
     .spyOn(Alert, 'alert')
     .mockImplementation((_title, _body, buttons) =>
@@ -169,7 +157,7 @@ test('signing out forgets the session on this phone', async () => {
 
 test('debug builds can switch the lists to the live server', async () => {
   const app = await renderApp();
-  await pressLabel(app, 'Profile');
+  await pressText(app, 'Profile');
   expect(currentServer().target).toBe('local');
   await pressText(app, 'Live (Cloudflare)');
   expect(currentServer().target).toBe('live');

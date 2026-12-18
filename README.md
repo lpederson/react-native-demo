@@ -136,7 +136,7 @@ To sign release builds on your own machine too, put `ANDROID_KEYSTORE_PATH`, `AN
 
 # Shared lists
 
-The **Lists** card on the dashboard opens your lists (groceries, hardware store, …), shared live with the people you invite. The server is the Cloudflare Worker in `worker/`; see [worker/README.md](worker/README.md) to deploy it.
+The app opens on your **lists** (groceries, hardware store, …), shared live with the people you invite. The server is the Cloudflare Worker in `worker/`; see [worker/README.md](worker/README.md) to deploy it.
 
 ```sh
 cd worker && cp .dev.vars.example .dev.vars   # once; fill in the random values
@@ -153,7 +153,7 @@ npm run dev                                   # http://localhost:8787
 - **Typing:** each word is an item: "milk eggs bread" adds three. Commas, semicolons and new lines separate items too.
 - **Voice:** in a list, tap the mic and speak ("milk, eggs and bread"). The box shows what was heard as "milk, eggs, bread", and the items are added when you finish: after a pause on Android, or when you tap the stop button on iOS. Spoken items keep their spaces ("ice cream" stays one item); spoken "and" splits names, so rename "mac and cheese" afterwards.
 - **Shopping mode** (per list): tap *Start shopping*, then tap items as they go in the cart (they disappear for everyone). Tap *Done shopping* to save them to that list's **History**, grouped by date, with times shown when a date has more than one trip. Each trip shows 3 items; tap it for all of them. **History** on the Lists screen shows every list's trips together. The list's owner, or whoever did the shopping, can delete a trip or long-press its items to delete some; they disappear for everyone but stay on the server for audit.
-- **Profile** (👤 on the dashboard): your name, your account, and light, dark or system appearance.
+- **Profile** (top right of the lists): your name, your account, and light, dark or system appearance.
 - Changes made offline are queued on the phone and sent when it reconnects.
 - Lists from before sign-in have no owner; give them to your account with `/admin/claim` (see the worker README). The old Node server's data is kept in `server/data/`.
 - Tests: `npm test` here; `npm test` in `worker/` for the server. `npm run test:coverage` adds a coverage report (`coverage/lcov-report/index.html`) and fails if coverage drops below 80% (statements, branches, functions or lines; set in `jest.config.js`).

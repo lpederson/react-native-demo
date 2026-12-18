@@ -7,23 +7,22 @@ import { StatusBar, StyleSheet, useColorScheme, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { AuthProvider } from './src/auth/AuthContext';
-import DashboardScreen from './src/screens/DashboardScreen';
 import ListsScreen from './src/screens/ListsScreen';
-import HelloWorldScreen from './src/screens/HelloWorldScreen';
 import { loadServerTarget } from './src/grocery/config';
 import ProfileScreen from './src/screens/ProfileScreen';
+import WelcomeScreen from './src/screens/WelcomeScreen';
 import { checkAndMarkFirstLaunch } from './src/storage/launchState';
 import {
   applyThemePreference,
   loadThemePreference,
 } from './src/storage/themePreference';
 
-type Screen = 'loading' | 'hello' | 'dashboard' | 'lists' | 'profile';
+type Screen = 'loading' | 'welcome' | 'lists' | 'profile';
 
 function App() {
   const isDarkMode = useColorScheme() === 'dark';
-  // Decided once per app start: the hello screen shows on the first launch
-  // only, until "Get started"; later launches open on the dashboard.
+  // Decided once per app start: the welcome screen shows on the first launch
+  // only, until "Get started"; later launches open on the lists.
   const [screen, setScreen] = useState<Screen>('loading');
 
   useEffect(() => {
@@ -36,34 +35,28 @@ function App() {
       .then(loadServerTarget)
       .catch(error => console.warn('Could not read sync server setting', error))
       .then(checkAndMarkFirstLaunch)
-      .then(isFirstLaunch => setScreen(isFirstLaunch ? 'hello' : 'dashboard'))
+      .then(isFirstLaunch => setScreen(isFirstLaunch ? 'welcome' : 'lists'))
       .catch(error => {
         console.warn('Could not read launch state', error);
-        setScreen('dashboard');
+        setScreen('lists');
       });
   }, []);
 
   return (
     <SafeAreaProvider>
       <StatusBar barStyle={isDarkMode ? 'light-content' : 'dark-content'} />
-      {screen === 'hello' && (
-        <HelloWorldScreen onContinue={() => setScreen('dashboard')} />
+      {screen === 'welcome' && (
+        <WelcomeScreen onContinue={() => setScreen('lists')} />
       )}
-      {screen !== 'hello' && screen !== 'loading' && (
+      {(screen === 'lists' || screen === 'profile') && (
         // Mounted after the server choice is read, so it loads the right
         // account; kept across screens so the session is read once.
         <AuthProvider>
-          {screen === 'dashboard' && (
-            <DashboardScreen
-              onOpenLists={() => setScreen('lists')}
-              onOpenProfile={() => setScreen('profile')}
-            />
-          )}
           {screen === 'lists' && (
-            <ListsScreen onBack={() => setScreen('dashboard')} />
+            <ListsScreen onOpenProfile={() => setScreen('profile')} />
           )}
           {screen === 'profile' && (
-            <ProfileScreen onBack={() => setScreen('dashboard')} />
+            <ProfileScreen onBack={() => setScreen('lists')} />
           )}
         </AuthProvider>
       )}

@@ -191,23 +191,31 @@ const longPress = (app: Renderer, text: string) =>
       )
       .props.onLongPress(),
   );
-const pressBack = () =>
-  act(() => {
+/** Presses Android's back button; returns whether the app handled it. */
+const pressBack = async () => {
+  let handled = false;
+  await act(() => {
     for (const handler of [...backHandlers].reverse()) {
       if ((handler as () => boolean | null | undefined)()) {
+        handled = true;
         return;
       }
     }
   });
+  return handled;
+};
 
 async function render() {
-  const onBack = jest.fn();
+  const onOpenProfile = jest.fn();
   let app!: Renderer;
   await act(() => {
-    app = ReactTestRenderer.create(<ListsScreen onBack={onBack} />);
+    app = ReactTestRenderer.create(
+      <ListsScreen onOpenProfile={onOpenProfile} />,
+    );
   });
-  const rerender = () => act(() => app.update(<ListsScreen onBack={onBack} />));
-  return { app, onBack, rerender };
+  const rerender = () =>
+    act(() => app.update(<ListsScreen onOpenProfile={onOpenProfile} />));
+  return { app, onOpenProfile, rerender };
 }
 
 beforeEach(() => {
@@ -224,7 +232,7 @@ beforeEach(() => {
 
 test('asks for a sign-in and then a name before showing lists', async () => {
   mockAuth = { ...mockAuth, loading: true, session: null };
-  const { app, onBack, rerender } = await render();
+  const { app, onOpenProfile, rerender } = await render();
   expect(app.root.findAllByType(ActivityIndicator)).toHaveLength(1);
 
   mockAuth = { ...mockAuth, loading: false };
@@ -238,8 +246,11 @@ test('asks for a sign-in and then a name before showing lists', async () => {
   await rerender();
   expect(field(app, 'Your name')).toBeTruthy();
 
-  await press(app, '‹ Dashboard');
-  expect(onBack).toHaveBeenCalled();
+  // The profile is reachable before signing in (appearance, server).
+  await press(app, 'Profile');
+  expect(onOpenProfile).toHaveBeenCalled();
+  // Android's back button leaves the app.
+  expect(await pressBack()).toBe(false);
   await act(() => app.unmount());
 });
 
@@ -300,7 +311,7 @@ test('a list that cannot be created stays on the overview', async () => {
 });
 
 test('edit mode renames, reorders, deletes and leaves lists', async () => {
-  const { app, onBack } = await render();
+  const { app, onOpenProfile } = await render();
   await press(app, 'Edit');
   // History is hidden while editing.
   expect(hasText(app, 'History')).toBe(false);
@@ -321,14 +332,15 @@ test('edit mode renames, reorders, deletes and leaves lists', async () => {
   expect(mockStore.leaveList).toHaveBeenCalledWith('party');
   expect(alert).toHaveBeenCalledTimes(2);
 
-  // Back leaves edit mode first, then the screen.
-  await pressBack();
+  // Back leaves edit mode first, then the app.
+  expect(await pressBack()).toBe(true);
   expect(hasText(app, 'Edit')).toBe(true);
   await press(app, 'Edit');
   await press(app, 'Done');
   expect(hasText(app, 'Edit')).toBe(true);
-  await pressBack();
-  expect(onBack).toHaveBeenCalled();
+  expect(await pressBack()).toBe(false);
+  await press(app, 'Profile');
+  expect(onOpenProfile).toHaveBeenCalled();
   await act(() => app.unmount());
 });
 
