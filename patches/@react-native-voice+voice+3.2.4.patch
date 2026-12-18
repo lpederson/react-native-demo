@@ -88,3 +88,27 @@ index 9a75230..1e5e872 100644
      xmlns:tools="http://schemas.android.com/tools">
  
      <uses-sdk tools:overrideLibrary="com.facebook.react" />
+diff --git a/node_modules/@react-native-voice/voice/android/src/main/java/com/wenkesj/voice/VoiceModule.java b/node_modules/@react-native-voice/voice/android/src/main/java/com/wenkesj/voice/VoiceModule.java
+index f22833e..06bc63a 100644
+--- a/node_modules/@react-native-voice/voice/android/src/main/java/com/wenkesj/voice/VoiceModule.java
++++ b/node_modules/@react-native-voice/voice/android/src/main/java/com/wenkesj/voice/VoiceModule.java
+@@ -146,9 +146,18 @@ public class VoiceModule extends ReactContextBaseJavaModule implements Recogniti
+ 
+   @Override
+   public String getName() {
+-    return "RCTVoice";
++    // Patched: the JS looks up NativeModules.Voice. The old bridge stripped
++    // the RCT prefix from "RCTVoice"; the New Architecture does not.
++    return "Voice";
+   }
+ 
++  // Patched: required by NativeEventEmitter for modules that send events.
++  @ReactMethod
++  public void addListener(String eventName) {}
++
++  @ReactMethod
++  public void removeListeners(double count) {}
++
+   @ReactMethod
+   public void startSpeech(final String locale, final ReadableMap opts, final Callback callback) {
+     if (!isPermissionGranted() && opts.getBoolean("REQUEST_PERMISSIONS_AUTO")) {
