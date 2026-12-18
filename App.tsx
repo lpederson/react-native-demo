@@ -22,8 +22,8 @@ type Screen = 'loading' | 'hello' | 'dashboard' | 'lists' | 'profile';
 
 function App() {
   const isDarkMode = useColorScheme() === 'dark';
-  // Decided once per app start, so the hello screen stays up for the whole
-  // first session and the dashboard shows from the next launch onwards.
+  // Decided once per app start: the hello screen shows on the first launch
+  // only, until "Get started"; later launches open on the dashboard.
   const [screen, setScreen] = useState<Screen>('loading');
 
   useEffect(() => {
@@ -46,7 +46,9 @@ function App() {
   return (
     <SafeAreaProvider>
       <StatusBar barStyle={isDarkMode ? 'light-content' : 'dark-content'} />
-      {screen === 'hello' && <HelloWorldScreen />}
+      {screen === 'hello' && (
+        <HelloWorldScreen onContinue={() => setScreen('dashboard')} />
+      )}
       {screen !== 'hello' && screen !== 'loading' && (
         // Mounted after the server choice is read, so it loads the right
         // account; kept across screens so the session is read once.

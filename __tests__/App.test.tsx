@@ -30,6 +30,19 @@ test('shows the hello screen on first launch', async () => {
   expect(hasText(app, 'Dashboard')).toBe(false);
 });
 
+test('Get started leaves the hello screen for the dashboard', async () => {
+  const app = await renderApp();
+  const button = app.root.find(
+    node =>
+      typeof node.props.onPress === 'function' &&
+      node.findAll(child => child.props.children === 'Get started').length > 0,
+  );
+  await ReactTestRenderer.act(async () => button.props.onPress());
+  expect(hasText(app, 'Dashboard')).toBe(true);
+  expect(hasText(app, 'Hello, World!')).toBe(false);
+  await ReactTestRenderer.act(async () => app.unmount());
+});
+
 test('shows the dashboard on every launch after the first', async () => {
   const done = await renderApp();
   await ReactTestRenderer.act(async () => done.unmount());
