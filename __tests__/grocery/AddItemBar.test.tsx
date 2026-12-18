@@ -231,3 +231,72 @@ test('asks for the microphone on Android', async () => {
   await act(() => app.unmount());
   jest.restoreAllMocks();
 });
+
+describe('when the recognizer is still busy from the last session', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  test('tries once more, then explains', async () => {
+    const { app, onAdd, mic, shown } = await setup();
+    await act(() => mic().props.onPress());
+    expect(voice.start).toHaveBeenCalledTimes(1);
+
+    await act(() =>
+      voice.onSpeechError({ error: { message: '11/Didn’t understand' } }),
+    );
+    expect(mic().props.accessibilityLabel).toBe('Stop listening');
+    expect(shown('Speech recognition is still busy. Please try again.')).toBe(
+      false,
+    );
+    await act(() => jest.advanceTimersByTime(500));
+    expect(voice.start).toHaveBeenCalledTimes(2);
+
+    // The retry works: speech is added as usual.
+    await act(() => voice.onSpeechPartialResults({ value: ['milk'] }));
+    await act(() => voice.onSpeechEnd());
+    await act(() => voice.onSpeechResults({ value: ['milk'] }));
+    expect(onAdd).toHaveBeenCalledWith('milk', 'voice');
+
+    // A second busy error in one session is shown in plain words.
+    await act(() => mic().props.onPress());
+    await act(() => voice.onSpeechError({ error: { message: '8/Busy' } }));
+    await act(() => jest.advanceTimersByTime(500));
+    await act(() => voice.onSpeechError({ error: { message: '8/Busy' } }));
+    expect(shown('Speech recognition is still busy. Please try again.')).toBe(
+      true,
+    );
+    expect(mic().props.accessibilityLabel).toBe('Speak');
+    await act(() => app.unmount());
+  });
+
+  test('does not retry after stop or cancel, and reports a failed retry', async () => {
+    const { app, mic, input, shown } = await setup();
+    await act(() => mic().props.onPress());
+    await act(() => voice.onSpeechError({ error: { message: '11/x' } }));
+    await act(() => mic().props.onPress()); // stop
+    await act(() => jest.advanceTimersByTime(500));
+    expect(voice.start).toHaveBeenCalledTimes(1);
+
+    await act(() => mic().props.onPress());
+    await act(() => voice.onSpeechError({ error: { message: '11/x' } }));
+    await act(() => input().props.onChangeText('eggs'));
+    await act(() => input().props.onSubmitEditing()); // cancels speech
+    await act(() => jest.advanceTimersByTime(500));
+    expect(voice.start).toHaveBeenCalledTimes(2);
+
+    await act(() => mic().props.onPress());
+    voice.start.mockRejectedValueOnce(new Error('Still busy'));
+    await act(() => voice.onSpeechError({ error: { message: '11/x' } }));
+    await act(() => jest.advanceTimersByTime(500));
+    expect(shown('Still busy')).toBe(true);
+    expect(mic().props.accessibilityLabel).toBe('Speak');
+
+    // Unmounting while a retry waits does not start the recognizer.
+    await act(() => mic().props.onPress());
+    await act(() => voice.onSpeechError({ error: { message: '11/x' } }));
+    const starts = voice.start.mock.calls.length;
+    await act(() => app.unmount());
+    jest.advanceTimersByTime(500);
+    expect(voice.start).toHaveBeenCalledTimes(starts);
+  });
+});

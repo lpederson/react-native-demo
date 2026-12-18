@@ -18,6 +18,24 @@ async function hasMicrophonePermission(): Promise<boolean> {
   return result === PermissionsAndroid.RESULTS.GRANTED;
 }
 
+/** How long to wait before trying to start again after a busy recognizer. */
+export const RETRY_DELAY_MS = 500;
+
+/**
+ * Android recognizer errors that mean the service was not ready rather than
+ * that it could not understand: 8 (busy) and 11 (disconnected). Both happen
+ * when a new session starts while the last one is still shutting down.
+ */
+const NOT_READY = /^(8|11)\//;
+
+/** Plain words for the Android errors people can actually run into. */
+function errorText(message: string): string {
+  if (NOT_READY.test(message)) {
+    return 'Speech recognition is still busy. Please try again.';
+  }
+  return message;
+}
+
 /**
  * Speech-to-text with the phone's own recognizer.
  *
@@ -44,6 +62,10 @@ export function useSpeechInput(
   // This session's latest phrase, and whether it has been handed over.
   const latest = useRef('');
   const done = useRef(true);
+  // This session's locale, and whether it has already retried a busy start.
+  const locale = useRef('');
+  const retried = useRef(false);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const finish = () => {
@@ -76,16 +98,41 @@ export function useSpeechInput(
       }
     };
     Voice.onSpeechError = e => {
+      const message = e.error?.message ?? 'Speech recognition failed';
+      // Starting again quickly can find the recognizer still shutting down.
+      // If nothing was heard yet, try once more after a moment.
+      if (
+        NOT_READY.test(message) &&
+        !done.current &&
+        !latest.current &&
+        !retried.current
+      ) {
+        retried.current = true;
+        retryTimer.current = setTimeout(() => {
+          retryTimer.current = null;
+          if (done.current) {
+            return;
+          }
+          Voice.start(locale.current).catch(err => {
+            done.current = true;
+            setListening(false);
+            setError(err instanceof Error ? err.message : String(err));
+          });
+        }, RETRY_DELAY_MS);
+        return;
+      }
       setListening(false);
       done.current = true;
       // Android reports silence as errors 6 (no speech) and 7 (no match);
       // they are not worth showing.
-      const message = e.error?.message ?? 'Speech recognition failed';
       if (!/^[67]\//.test(message)) {
-        setError(message);
+        setError(errorText(message));
       }
     };
     return () => {
+      if (retryTimer.current) {
+        clearTimeout(retryTimer.current);
+      }
       Voice.destroy()
         .catch(() => {})
         .finally(() => Voice.removeAllListeners());
@@ -105,8 +152,9 @@ export function useSpeechInput(
       }
       latest.current = '';
       done.current = false;
-      const locale = Intl.DateTimeFormat().resolvedOptions().locale;
-      await Voice.start(locale);
+      retried.current = false;
+      locale.current = Intl.DateTimeFormat().resolvedOptions().locale;
+      await Voice.start(locale.current);
       setListening(true);
     } catch (e) {
       done.current = true;
@@ -118,6 +166,12 @@ export function useSpeechInput(
   /** Stops listening; what was heard still goes to `onFinished`. */
   const stop = useCallback(async () => {
     setListening(false);
+    if (retryTimer.current) {
+      // Waiting to retry, so nothing was heard: there is nothing to finish.
+      clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+      done.current = true;
+    }
     try {
       await Voice.stop();
     } catch {
