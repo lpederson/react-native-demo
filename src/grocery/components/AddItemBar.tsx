@@ -1,24 +1,73 @@
-import { useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
 import type { InputSource } from '../core/types';
 import { transcriptToDraft } from '../parseInput';
+import { wordBeingTyped } from '../suggestions';
+import type { AddResult } from '../useListController';
 import { useSpeechInput } from '../useSpeechInput';
 import { useColors } from '../../theme';
 
+/** How long the "already on the list" notice stays. */
+export const NOTICE_MS = 4_000;
+
+/** "eggs", "eggs and milk", "eggs, milk and tea". */
+function joinNames(names: string[]): string {
+  return names.length < 2
+    ? names.join('')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
 /**
- * Text box with a microphone. Typed words are separate items. While
- * someone speaks, the box shows what was heard ("milk and eggs" becomes
- * "milk, eggs"); when they finish, it is added for everyone.
+ * Text box with a microphone. Typed words are separate items; a number
+ * goes with the word after it ("2 milk"). While someone speaks, the box
+ * shows what was heard ("milk and eggs" becomes "milk, eggs"); it is added
+ * for everyone at each pause (on Android) or when they tap stop, and the
+ * mic keeps listening until then. Names already on the list are skipped,
+ * with a note saying so. Below the box, past items to add with one tap.
  */
 export default function AddItemBar({
   onAdd,
+  suggest,
+  onAddNames,
 }: {
-  onAdd: (text: string, source: InputSource) => number;
+  onAdd: (text: string, source: InputSource) => AddResult;
+  /** Past items matching what is being typed (all of them when empty). */
+  suggest?: (query: string) => string[];
+  /** Adds items by their exact names. */
+  onAddNames?: (names: string[]) => AddResult;
 }) {
   const colors = useColors();
   const [text, setText] = useState('');
   const [source, setSource] = useState<InputSource>('text');
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!notice) {
+      return;
+    }
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  /** Says which names were skipped, if any. */
+  const report = (...results: AddResult[]) => {
+    const skipped = results.flatMap(result => result.alreadyOnList);
+    setNotice(
+      skipped.length
+        ? `${joinNames(skipped)} ${
+            skipped.length === 1 ? 'is' : 'are'
+          } already on the list.`
+        : null,
+    );
+  };
   // Text typed before the mic was tapped; speech is appended to it.
   const textBeforeSpeech = useRef('');
 
@@ -41,10 +90,8 @@ export default function AddItemBar({
         return;
       }
       const before = textBeforeSpeech.current.trim();
-      if (before) {
-        onAdd(before, 'text');
-      }
-      onAdd(draft, 'voice');
+      const typed = before ? [onAdd(before, 'text')] : [];
+      report(...typed, onAdd(draft, 'voice'));
       textBeforeSpeech.current = '';
       clear();
     },
@@ -64,9 +111,23 @@ export default function AddItemBar({
       // Added here, so the recognizer's final result must not add it again.
       speech.cancel();
     }
-    if (onAdd(text, source) > 0) {
+    const result = onAdd(text, source);
+    report(result);
+    if (result.found > 0) {
       clear();
     }
+  };
+
+  // While typing: past items starting with the word being typed. With an
+  // empty box: what is bought most often.
+  const query = wordBeingTyped(text);
+  const suggestions =
+    suggest && onAddNames && !speech.listening && (query || !text)
+      ? suggest(query)
+      : [];
+  const addSuggestion = (name: string) => {
+    report(onAddNames!([name]));
+    setText(text.slice(0, text.length - query.length));
   };
 
   return (
@@ -76,6 +137,7 @@ export default function AddItemBar({
           value={text}
           onChangeText={value => {
             setText(value);
+            setNotice(null);
             if (!value) {
               setSource('text');
             }
@@ -132,6 +194,45 @@ export default function AddItemBar({
           {speech.error}
         </Text>
       )}
+      {notice && (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[styles.notice, { color: colors.muted }]}
+        >
+          {notice}
+        </Text>
+      )}
+      {suggestions.length > 0 && (
+        <ScrollView
+          horizontal
+          keyboardShouldPersistTaps="handled"
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chips}
+        >
+          {!text && (
+            <Text style={[styles.chipsLabel, { color: colors.muted }]}>
+              Buy again:
+            </Text>
+          )}
+          {suggestions.map(name => (
+            <Pressable
+              key={name}
+              accessibilityRole="button"
+              accessibilityLabel={`Add ${name}`}
+              onPress={() => addSuggestion(name)}
+              style={({ pressed }) => [
+                styles.chip,
+                { backgroundColor: colors.card, borderColor: colors.border },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.chipText, { color: colors.accent }]}>
+                + {name}
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -162,4 +263,15 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.4 },
   addText: { fontSize: 17, fontWeight: '600' },
   error: { marginTop: 6, fontSize: 13 },
+  notice: { marginTop: 6, fontSize: 13 },
+  chips: { marginTop: 10, gap: 8, alignItems: 'center' },
+  chipsLabel: { fontSize: 13 },
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  chipText: { fontSize: 15 },
+  pressed: { opacity: 0.5 },
 });

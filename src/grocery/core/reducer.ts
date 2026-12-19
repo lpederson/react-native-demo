@@ -10,6 +10,7 @@ import type {
   GroceryList,
   GroceryState,
   HistoryRecord,
+  ItemDetails,
   ListItemAction,
   Person,
 } from './types';
@@ -20,6 +21,42 @@ export function normalizeName(name: string): string {
 
 function cleanName(name: string): string {
   return name.trim().replace(/\s+/g, ' ');
+}
+
+/** Longest quantity and note kept, so one item cannot bloat the lists. */
+const MAX_QUANTITY = 30;
+const MAX_NOTE = 200;
+
+/**
+ * Sets `item`'s quantity and note from `details`: undefined keeps what is
+ * there, and a blank value removes it.
+ */
+function withExtras<T extends ItemDetails>(
+  item: T,
+  details: { quantity?: unknown; note?: unknown },
+): T {
+  const next = { ...item };
+  for (const [key, max] of [
+    ['quantity', MAX_QUANTITY],
+    ['note', MAX_NOTE],
+  ] as const) {
+    const value = details[key];
+    if (value === undefined) {
+      continue;
+    }
+    const cleaned = typeof value === 'string' ? cleanName(value) : '';
+    if (cleaned) {
+      next[key] = cleaned.slice(0, max);
+    } else {
+      delete next[key];
+    }
+  }
+  return next;
+}
+
+/** Whether `a` and `b` have the same quantity and note. */
+function sameExtras(a: ItemDetails, b: ItemDetails): boolean {
+  return a.quantity === b.quantity && a.note === b.note;
 }
 
 /**
@@ -121,6 +158,47 @@ export function applyAction(
         };
       });
 
+    case 'moveItems': {
+      const from = state.lists.find(list => list.id === action.listId);
+      const to = state.lists.find(list => list.id === action.toListId);
+      if (!from || !to || from.deleted || to.deleted || from === to) {
+        return state;
+      }
+      const ids = new Set(action.itemIds);
+      // Only items still to buy: one already in a cart stays with its trip.
+      const moving = from.items.filter(
+        item => ids.has(item.id) && !item.checkedOff,
+      );
+      if (moving.length === 0) {
+        return state;
+      }
+      const knownIds = new Set(to.items.map(item => item.id));
+      const waiting = new Set(
+        to.items
+          .filter(item => !item.checkedOff)
+          .map(item => normalizeName(item.name)),
+      );
+      const arriving: GroceryItem[] = [];
+      for (const item of moving) {
+        const key = normalizeName(item.name);
+        if (!knownIds.has(item.id) && !waiting.has(key)) {
+          waiting.add(key);
+          arriving.push(item);
+        }
+      }
+      const moved = new Set(moving.map(item => item.id));
+      const lists = state.lists.map(list => {
+        if (list === from) {
+          return { ...list, items: list.items.filter(i => !moved.has(i.id)) };
+        }
+        if (list === to && arriving.length) {
+          return { ...list, items: [...list.items, ...arriving] };
+        }
+        return list;
+      });
+      return { ...state, lists };
+    }
+
     case 'renamePerson': {
       let changed = false;
       const lists = state.lists.map(list => {
@@ -194,20 +272,25 @@ function applyItemAction(
           .map(item => normalizeName(item.name)),
       );
       const added: GroceryItem[] = [];
-      for (const { id, name } of action.items) {
-        const trimmed = cleanName(name);
+      for (const details of action.items) {
+        const trimmed = cleanName(details.name);
         const key = normalizeName(trimmed);
-        if (!trimmed || knownIds.has(id) || activeNames.has(key)) {
+        if (!trimmed || knownIds.has(details.id) || activeNames.has(key)) {
           continue;
         }
         activeNames.add(key);
-        added.push({
-          id,
-          name: trimmed,
-          source: action.source,
-          addedBy: action.by,
-          addedAt: now,
-        });
+        added.push(
+          withExtras(
+            {
+              id: details.id,
+              name: trimmed,
+              source: action.source,
+              addedBy: action.by,
+              addedAt: now,
+            },
+            details,
+          ),
+        );
       }
       return added.length
         ? { ...list, items: [...list.items, ...added] }
@@ -224,9 +307,13 @@ function applyItemAction(
       if (!name) {
         return list;
       }
-      return updateItems(list, item =>
-        item.id !== action.id || item.name === name ? item : { ...item, name },
-      );
+      return updateItems(list, item => {
+        if (item.id !== action.id) {
+          return item;
+        }
+        const next = withExtras({ ...item, name }, action);
+        return next.name === item.name && sameExtras(next, item) ? item : next;
+      });
     }
 
     case 'checkOff':
@@ -272,6 +359,8 @@ function applyItemAction(
         items: inTrip.map(item => ({
           id: item.id,
           name: item.name,
+          ...(item.quantity && { quantity: item.quantity }),
+          ...(item.note && { note: item.note }),
           addedBy: item.addedBy,
           addedAt: item.addedAt,
           checkedOffBy: item.checkedOff!.by,

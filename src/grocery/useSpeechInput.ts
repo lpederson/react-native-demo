@@ -37,13 +37,22 @@ function errorText(message: string): string {
 }
 
 /**
- * Speech-to-text with the phone's own recognizer.
+ * How long listening goes on with nothing heard before it stops by itself,
+ * so a forgotten microphone does not stay on.
+ */
+export const IDLE_LIMIT_MS = 60_000;
+
+/**
+ * Speech-to-text with the phone's own recognizer. Listening goes on until
+ * `stop` or `cancel`: when the recognizer ends a session by itself (Android
+ * does after every pause), what it heard is handed over and a new session
+ * starts. It also stops after an error, or after `IDLE_LIMIT_MS` of silence.
  *
- * - `onTranscript` receives the whole phrase heard so far each time it
- *   changes, to show it while the person speaks.
- * - `onFinished` receives the final phrase once the session is over: Android
- *   ends it after a pause; on iOS it ends when `stop` is called. It is not
- *   called after `cancel`, an error, or if nothing was heard.
+ * - `onTranscript` receives the whole phrase heard so far in this session
+ *   each time it changes, to show it while the person speaks.
+ * - `onFinished` receives each session's final phrase: after every pause on
+ *   Android, and on iOS when `stop` is called. It is not called after
+ *   `cancel`, an error, or if nothing was heard.
  *
  * The recognizer reports the end differently per platform: Android sends
  * "speech ended" first and the final results after it, while iOS sends
@@ -59,13 +68,39 @@ export function useSpeechInput(
   onTranscriptRef.current = onTranscript;
   const onFinishedRef = useRef(onFinished);
   onFinishedRef.current = onFinished;
-  // This session's latest phrase, and whether it has been handed over.
+  // Whether the person wants to be listened to: from start to stop.
+  const active = useRef(false);
+  // When something was last heard (or listening started).
+  const lastHeard = useRef(0);
+  // The current session's latest phrase, and whether it has been handed over.
   const latest = useRef('');
   const done = useRef(true);
-  // This session's locale, and whether it has already retried a busy start.
+  // The locale, and whether this session has already retried a busy start.
   const locale = useRef('');
   const retried = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /** Stops listening for good; `message`, if any, is shown. */
+  const end = useCallback((message?: string) => {
+    active.current = false;
+    done.current = true;
+    setListening(false);
+    if (retryTimer.current) {
+      clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    }
+    if (message) {
+      setError(message);
+    }
+  }, []);
+
+  /** Starts a recognizer session. */
+  const begin = useCallback(async () => {
+    latest.current = '';
+    done.current = false;
+    retried.current = false;
+    await Voice.start(locale.current);
+  }, []);
 
   useEffect(() => {
     const finish = () => {
@@ -77,59 +112,78 @@ export function useSpeechInput(
         onFinishedRef.current?.(latest.current);
       }
     };
+    // The session ended by itself: listen again, unless it has been quiet
+    // for too long.
+    const next = () => {
+      if (!active.current) {
+        return;
+      }
+      if (Date.now() - lastHeard.current >= IDLE_LIMIT_MS) {
+        end();
+        return;
+      }
+      begin().catch(err =>
+        end(err instanceof Error ? err.message : String(err)),
+      );
+    };
     const handleText = (e: { value?: string[] }) => {
       const text = e.value?.[0];
       if (text && !done.current) {
         latest.current = text;
+        lastHeard.current = Date.now();
         onTranscriptRef.current(text);
       }
     };
     Voice.onSpeechPartialResults = handleText;
     Voice.onSpeechResults = e => {
       handleText(e);
-      if (Platform.OS === 'android') {
+      if (Platform.OS === 'android' && !done.current) {
         finish();
+        next();
       }
     };
     Voice.onSpeechEnd = () => {
-      setListening(false);
-      if (Platform.OS !== 'android') {
+      if (Platform.OS !== 'android' && !done.current) {
         finish();
+        next();
       }
     };
     Voice.onSpeechError = e => {
+      if (done.current) {
+        // A late report from a session already handed over or cancelled.
+        return;
+      }
       const message = e.error?.message ?? 'Speech recognition failed';
       // Starting again quickly can find the recognizer still shutting down.
       // If nothing was heard yet, try once more after a moment.
-      if (
-        NOT_READY.test(message) &&
-        !done.current &&
-        !latest.current &&
-        !retried.current
-      ) {
+      if (NOT_READY.test(message) && !latest.current && !retried.current) {
         retried.current = true;
         retryTimer.current = setTimeout(() => {
           retryTimer.current = null;
-          if (done.current) {
+          if (!active.current) {
             return;
           }
-          Voice.start(locale.current).catch(err => {
-            done.current = true;
-            setListening(false);
-            setError(err instanceof Error ? err.message : String(err));
-          });
+          Voice.start(locale.current).catch(err =>
+            end(err instanceof Error ? err.message : String(err)),
+          );
         }, RETRY_DELAY_MS);
         return;
       }
-      setListening(false);
-      done.current = true;
-      // Android reports silence as errors 6 (no speech) and 7 (no match);
-      // they are not worth showing.
-      if (!/^[67]\//.test(message)) {
-        setError(errorText(message));
+      // Android reports silence as errors 6 (no speech) and 7 (no match):
+      // not worth showing, and the person may just be thinking.
+      if (/^[67]\//.test(message)) {
+        finish();
+        if (active.current) {
+          next();
+        } else {
+          end();
+        }
+        return;
       }
+      end(errorText(message));
     };
     return () => {
+      active.current = false;
       if (retryTimer.current) {
         clearTimeout(retryTimer.current);
       }
@@ -137,7 +191,7 @@ export function useSpeechInput(
         .catch(() => {})
         .finally(() => Voice.removeAllListeners());
     };
-  }, []);
+  }, [begin, end]);
 
   const start = useCallback(async () => {
     setError(null);
@@ -150,21 +204,19 @@ export function useSpeechInput(
         setError('Microphone permission is needed to add items by voice');
         return;
       }
-      latest.current = '';
-      done.current = false;
-      retried.current = false;
+      active.current = true;
+      lastHeard.current = Date.now();
       locale.current = Intl.DateTimeFormat().resolvedOptions().locale;
-      await Voice.start(locale.current);
+      await begin();
       setListening(true);
     } catch (e) {
-      done.current = true;
-      setListening(false);
-      setError(e instanceof Error ? e.message : String(e));
+      end(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [begin, end]);
 
   /** Stops listening; what was heard still goes to `onFinished`. */
   const stop = useCallback(async () => {
+    active.current = false;
     setListening(false);
     if (retryTimer.current) {
       // Waiting to retry, so nothing was heard: there is nothing to finish.
@@ -181,14 +233,13 @@ export function useSpeechInput(
 
   /** Stops listening without calling `onFinished`. */
   const cancel = useCallback(async () => {
-    done.current = true;
-    setListening(false);
+    end();
     try {
       await Voice.cancel();
     } catch {
       // Already stopped.
     }
-  }, []);
+  }, [end]);
 
   return { listening, error, start, stop, cancel };
 }

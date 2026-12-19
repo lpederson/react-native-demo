@@ -1,55 +1,157 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AccessibilityInfo, Vibration } from 'react-native';
 
-import type { GroceryItem, InputSource } from './core/types';
+import { normalizeName } from './core/reducer';
+import type {
+  GroceryAction,
+  GroceryItem,
+  InputSource,
+  ItemDetails,
+} from './core/types';
 import { createId } from './ids';
-import { parseItemNames } from './parseInput';
+import { parseItems } from './parseInput';
+import { groupBySection, sectionOrder } from './sections';
+import { purchaseCounts, suggestItems } from './suggestions';
+import { countLabel } from './labels';
 import type { GroceryStore } from './useGroceryStore';
+
+/** What adding found: how many items, and which were already waiting. */
+export interface AddResult {
+  found: number;
+  /** Names skipped because the list already has them. */
+  alreadyOnList: string[];
+}
+
+/** Where selected items go: a list, or a new one with this name. */
+export type MoveTarget = { listId: string } | { newListName: string };
 
 /** What one list shows, and the changes that can be made to it. */
 export function useListController(store: GroceryStore, listId: string) {
-  const { client, person, setActiveTrip } = store;
+  const { dispatch, defer, person, setActiveTrip } = store;
   const list = store.lists.find(candidate => candidate.id === listId) ?? null;
   const activeTrip = store.activeTrips[listId] ?? null;
+  const items = list?.items;
 
-  /** Adds every item in the text; returns how many names were found. */
-  const addItems = useCallback(
-    (text: string, source: InputSource): number => {
-      const names = parseItemNames(text, source);
-      if (person && names.length) {
-        client.dispatch({
+  /** Adds the items, except names the list already has (said in result). */
+  const addDetails = useCallback(
+    (found: ItemDetails[], source: InputSource): AddResult => {
+      const waiting = new Set(
+        (items ?? [])
+          .filter(item => !item.checkedOff)
+          .map(item => normalizeName(item.name)),
+      );
+      const alreadyOnList: string[] = [];
+      const adding: ItemDetails[] = [];
+      for (const details of found) {
+        const key = normalizeName(details.name);
+        if (waiting.has(key)) {
+          alreadyOnList.push(details.name);
+        } else {
+          // Said twice in one go: added once, without a warning.
+          waiting.add(key);
+          adding.push(details);
+        }
+      }
+      if (adding.length) {
+        dispatch({
           type: 'addItems',
           listId,
           by: person,
           source,
-          items: names.map(name => ({ id: createId(), name })),
+          items: adding.map(details => ({ id: createId(), ...details })),
         });
       }
-      return names.length;
+      return { found: found.length, alreadyOnList };
     },
-    [client, listId, person],
+    [dispatch, items, listId, person],
+  );
+
+  /** Adds every item in the text ("2 milk eggs"). */
+  const addItems = useCallback(
+    (text: string, source: InputSource) =>
+      addDetails(parseItems(text, source), source),
+    [addDetails],
+  );
+
+  /** Adds items by their exact names, such as a tapped suggestion. */
+  const addNames = useCallback(
+    (names: string[]) =>
+      addDetails(
+        names.map(name => ({ name })),
+        'text',
+      ),
+    [addDetails],
   );
 
   const deleteItem = useCallback(
     (item: GroceryItem) =>
-      client.dispatch({ type: 'deleteItem', listId, id: item.id }),
-    [client, listId],
+      dispatch({ type: 'deleteItem', listId, id: item.id }),
+    [dispatch, listId],
   );
 
-  /** One delete per item, so each is confirmed (and resent) on its own. */
+  /**
+   * One delete per item, so each is confirmed (and resent) on its own.
+   * Can be undone for a few seconds.
+   */
   const deleteItems = useCallback(
-    (ids: Iterable<string>) => {
-      for (const id of ids) {
-        client.dispatch({ type: 'deleteItem', listId, id });
-      }
-    },
-    [client, listId],
+    (ids: string[]) =>
+      defer(
+        countLabel(ids.length, 'deleted'),
+        ids.map(id => ({ type: 'deleteItem', listId, id })),
+      ),
+    [defer, listId],
   );
 
+  /** Changes an item's name, quantity and note. */
+  const editItem = useCallback(
+    (item: GroceryItem, details: ItemDetails) =>
+      dispatch({
+        type: 'renameItem',
+        listId,
+        id: item.id,
+        name: details.name,
+        quantity: details.quantity ?? '',
+        note: details.note ?? '',
+      }),
+    [dispatch, listId],
+  );
+
+  /** Changes just the name. */
   const renameItem = useCallback(
     (item: GroceryItem, name: string) =>
-      client.dispatch({ type: 'renameItem', listId, id: item.id, name }),
-    [client, listId],
+      dispatch({ type: 'renameItem', listId, id: item.id, name }),
+    [dispatch, listId],
+  );
+
+  /**
+   * Moves items to another list, or to a new one. Can be undone for a few
+   * seconds, new list included.
+   */
+  const moveItems = useCallback(
+    (ids: string[], target: MoveTarget) => {
+      const actions: GroceryAction[] = [];
+      let toListId: string;
+      let toName: string;
+      if ('newListName' in target) {
+        toName = target.newListName.trim().replace(/\s+/g, ' ');
+        if (!toName) {
+          return;
+        }
+        toListId = createId();
+        actions.push({
+          type: 'createList',
+          id: toListId,
+          name: toName,
+          by: person,
+        });
+      } else {
+        toListId = target.listId;
+        toName = store.lists.find(l => l.id === toListId)?.name ?? 'list';
+      }
+      actions.push({ type: 'moveItems', listId, toListId, itemIds: ids });
+      defer(countLabel(ids.length, `moved to ${toName}`), actions);
+    },
+    [defer, listId, person, store.lists],
   );
 
   const startShopping = useCallback(
@@ -62,19 +164,19 @@ export function useListController(store: GroceryStore, listId: string) {
     if (!activeTrip || !person) {
       return;
     }
-    client.dispatch({
+    dispatch({
       type: 'finishTrip',
       listId,
       trip: activeTrip,
       by: person,
     });
     setActiveTrip(listId, null);
-  }, [activeTrip, client, listId, person, setActiveTrip]);
+  }, [activeTrip, dispatch, listId, person, setActiveTrip]);
 
   const checkOff = useCallback(
     (item: GroceryItem) => {
       if (activeTrip && person) {
-        client.dispatch({
+        dispatch({
           type: 'checkOff',
           listId,
           id: item.id,
@@ -83,13 +185,13 @@ export function useListController(store: GroceryStore, listId: string) {
         });
       }
     },
-    [activeTrip, client, listId, person],
+    [activeTrip, dispatch, listId, person],
   );
 
   const uncheck = useCallback(
     (item: GroceryItem) => {
       if (activeTrip) {
-        client.dispatch({
+        dispatch({
           type: 'uncheck',
           listId,
           id: item.id,
@@ -97,10 +199,9 @@ export function useListController(store: GroceryStore, listId: string) {
         });
       }
     },
-    [activeTrip, client, listId],
+    [activeTrip, dispatch, listId],
   );
 
-  const items = list?.items;
   const groups = useMemo(() => {
     const toBuy: GroceryItem[] = [];
     const inMyCart: GroceryItem[] = [];
@@ -137,6 +238,31 @@ export function useListController(store: GroceryStore, listId: string) {
     [newItems],
   );
 
+  // In shopping mode, items by store section, in the order this list's
+  // past trips went through the store.
+  const history = list?.history;
+  const order = useMemo(() => sectionOrder(history ?? []), [history]);
+  const sections = useMemo(
+    () => (activeTrip ? groupBySection(groups.toBuy, order) : null),
+    [activeTrip, groups.toBuy, order],
+  );
+
+  // Things bought before, on any list, to offer while adding.
+  const counts = useMemo(() => purchaseCounts(store.lists), [store.lists]);
+  const suggest = useCallback(
+    (query: string) => suggestItems(counts, list, query),
+    [counts, list],
+  );
+
+  /** The user's other lists, to move items to. */
+  const otherLists = useMemo(
+    () =>
+      store.lists
+        .filter(other => other.id !== listId)
+        .map(other => ({ id: other.id, name: other.name })),
+    [store.lists, listId],
+  );
+
   return {
     /** Null once the list has been deleted (possibly by someone else). */
     list,
@@ -144,10 +270,17 @@ export function useListController(store: GroceryStore, listId: string) {
     shopping: activeTrip !== null,
     /** Waiting items others added during this trip, to point them out. */
     newItemIds,
+    /** Items to buy by store section while shopping; otherwise null. */
+    sections,
+    suggest,
+    otherLists,
     addItems,
+    addNames,
     deleteItem,
     deleteItems,
+    editItem,
     renameItem,
+    moveItems,
     startShopping,
     finishShopping,
     checkOff,

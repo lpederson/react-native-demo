@@ -7,6 +7,7 @@ import { SERVERS } from '../../src/grocery/config';
 import type { GroceryList } from '../../src/grocery/core/types';
 import {
   type GroceryStore,
+  UNDO_MS,
   useGroceryStore,
 } from '../../src/grocery/useGroceryStore';
 
@@ -232,4 +233,77 @@ test('the server ending the session ends it here', async () => {
   await act(() => OfflineSocket.last!.onclose!({ code: 4001 }));
   expect(sessionEnded).toHaveBeenCalledTimes(1);
   await act(() => renderer.unmount());
+});
+
+describe('changes that can be undone', () => {
+  const withItems = async () => {
+    await storage.setItem(
+      'local:u1:serverState',
+      JSON.stringify({
+        lists: [
+          {
+            ...list('a', 'Costco'),
+            items: ['milk', 'eggs'].map(name => ({
+              id: name,
+              name,
+              source: 'text',
+              addedBy: luke,
+              addedAt: 1,
+            })),
+          },
+        ],
+        orders: {},
+      }),
+    );
+  };
+  const del = (id: string) => ({
+    type: 'deleteItem' as const,
+    listId: 'a',
+    id,
+  });
+  const names = () => store.lists[0].items.map(i => i.name);
+
+  test('show at once, and are sent when the time is up', async () => {
+    await withItems();
+    const renderer = await open();
+    jest.useFakeTimers();
+    await act(() => store.defer('1 item deleted', [del('milk')]));
+    expect(names()).toEqual(['eggs']);
+    expect(store.undoable?.label).toBe('1 item deleted');
+    expect(await pendingActions('local:u1:')).toEqual([]);
+
+    await act(() => jest.advanceTimersByTime(UNDO_MS));
+    jest.useRealTimers();
+    await settle();
+    expect(store.undoable).toBeNull();
+    expect(names()).toEqual(['eggs']);
+    expect(await pendingActions('local:u1:')).toEqual([del('milk')]);
+    await act(() => renderer.unmount());
+  });
+
+  test('undo brings it back and sends nothing', async () => {
+    await withItems();
+    const renderer = await open();
+    await act(() => store.defer('1 item deleted', [del('milk')]));
+    await act(() => store.undoable!.undo());
+    expect(names()).toEqual(['milk', 'eggs']);
+    expect(store.undoable).toBeNull();
+    await act(() => renderer.unmount());
+    await settle();
+    expect(await pendingActions('local:u1:')).toEqual([]);
+  });
+
+  test('any other change, or leaving, sends it first', async () => {
+    await withItems();
+    const renderer = await open();
+    await act(() => store.defer('1 item deleted', [del('milk')]));
+    await act(() => store.renameList('a', 'Costco run'));
+    expect(store.undoable).toBeNull();
+    await act(() => store.defer('1 item deleted', [del('eggs')]));
+    await act(() => renderer.unmount());
+    await settle();
+    expect(
+      (await pendingActions('local:u1:')).map((a: { type: string }) => a.type),
+    ).toEqual(['deleteItem', 'renameList', 'deleteItem']);
+  });
 });

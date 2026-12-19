@@ -10,9 +10,17 @@ export interface Person {
   name: string;
 }
 
-export interface GroceryItem {
-  id: string;
+/** What an item is, as someone writes it: "2 lb" apples, "the ripe ones". */
+export interface ItemDetails {
   name: string;
+  /** How much to buy, as written: "2", "2 lb", "3 cans". */
+  quantity?: string;
+  /** Anything else the shopper should know. */
+  note?: string;
+}
+
+export interface GroceryItem extends ItemDetails {
+  id: string;
   source: InputSource;
   addedBy: Person;
   addedAt: number;
@@ -27,9 +35,8 @@ export interface GroceryItem {
   };
 }
 
-export interface HistoryItem {
+export interface HistoryItem extends ItemDetails {
   id: string;
-  name: string;
   addedBy: Person;
   addedAt: number;
   checkedOffBy: Person;
@@ -107,11 +114,22 @@ export type ListItemAction =
       listId: string;
       by: Person;
       source: InputSource;
-      items: { id: string; name: string }[];
+      items: ({ id: string } & ItemDetails)[];
     }
   | { type: 'deleteItem'; listId: string; id: string }
-  /** Fixes an item's name; who added it and when stay as they were. */
-  | { type: 'renameItem'; listId: string; id: string; name: string }
+  /**
+   * Changes an item's name, and its quantity and note when given ('' clears
+   * them). Who added it and when stay as they were. (Named for when only
+   * the name could change; servers from then ignore the other fields.)
+   */
+  | {
+      type: 'renameItem';
+      listId: string;
+      id: string;
+      name: string;
+      quantity?: string;
+      note?: string;
+    }
   | { type: 'checkOff'; listId: string; id: string; tripId: string; by: Person }
   | { type: 'uncheck'; listId: string; id: string; tripId: string }
   | { type: 'finishTrip'; listId: string; trip: ActiveTrip; by: Person }
@@ -147,6 +165,12 @@ export type GroceryAction =
   /** The owner removes a member, or a member leaves (userId is their own). */
   | { type: 'removeMember'; listId: string; userId: string }
   | { type: 'revokeInvite'; listId: string; inviteId: string }
+  /**
+   * Moves items still to buy from one list to another, keeping who added
+   * them and when. An item whose name is already waiting on the other list
+   * just leaves this one.
+   */
+  | { type: 'moveItems'; listId: string; toListId: string; itemIds: string[] }
   // Only the server makes the actions below.
   | { type: 'addInvite'; listId: string; invite: Invite }
   /** An invited person signed in: they become a member. */

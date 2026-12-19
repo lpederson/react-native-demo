@@ -7,12 +7,16 @@ import {
   useSyncExternalStore,
 } from 'react';
 
+import { AppState } from 'react-native';
+
 import { ApiError, fetchMe, inviteToList } from '../auth/api';
 import type { Session } from '../auth/sessionStore';
 import type { ServerConfig } from './config';
-import type { ActiveTrip, GroceryList } from './core/types';
+import { applyAction } from './core/reducer';
+import type { ActiveTrip, GroceryAction, GroceryList } from './core/types';
 import { inUserOrder, isMember } from './core/view';
 import { createId } from './ids';
+import { countLabel } from './labels';
 import {
   type ActiveTrips,
   loadActiveTrips,
@@ -31,6 +35,17 @@ interface Options {
 
 /** How often a failing connection may trigger a session check. */
 const SESSION_CHECK_INTERVAL = 30_000;
+
+/** How long a change can be undone before it is sent. */
+export const UNDO_MS = 5_000;
+
+/** A change held back so it can be undone, and what to call it. */
+interface Deferred {
+  id: string;
+  label: string;
+  actions: GroceryAction[];
+  at: number;
+}
 
 /**
  * The signed-in user's lists, live from the sync server. One per screen;
@@ -99,7 +114,77 @@ export function useGroceryStore({ server, session, onSessionEnded }: Options) {
     [prefix],
   );
 
-  const { lists: allLists, orders } = snapshot.state;
+  // An undoable change: shown at once, sent once the time to undo is up
+  // (or sooner, when anything else is changed or the app is left).
+  const [deferred, setDeferred] = useState<Deferred | null>(null);
+  const deferredRef = useRef<Deferred | null>(null);
+  const commit = useCallback(() => {
+    const held = deferredRef.current;
+    if (!held) {
+      return;
+    }
+    deferredRef.current = null;
+    setDeferred(null);
+    held.actions.forEach(action => client.dispatch(action));
+  }, [client]);
+
+  /** Sends a change, after anything still waiting to be undone. */
+  const dispatch = useCallback(
+    (action: GroceryAction) => {
+      commit();
+      client.dispatch(action);
+    },
+    [client, commit],
+  );
+
+  /** Shows a change now, with `label` and Undo, and sends it later. */
+  const defer = useCallback(
+    (label: string, actions: GroceryAction[]) => {
+      commit();
+      const held = { id: createId(), label, actions, at: Date.now() };
+      deferredRef.current = held;
+      setDeferred(held);
+    },
+    [commit],
+  );
+
+  const undo = useCallback(() => {
+    deferredRef.current = null;
+    setDeferred(null);
+  }, []);
+
+  useEffect(() => {
+    if (!deferred) {
+      return;
+    }
+    const timer = setTimeout(commit, UNDO_MS);
+    return () => clearTimeout(timer);
+  }, [deferred, commit]);
+
+  // Leaving the app, or this screen, sends it straight away.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', next => {
+      if (next !== 'active') {
+        commit();
+      }
+    });
+    return () => {
+      subscription.remove();
+      commit();
+    };
+  }, [commit]);
+
+  const shown = useMemo(
+    () =>
+      deferred
+        ? deferred.actions.reduce(
+            (state, action) => applyAction(state, action, deferred.at),
+            snapshot.state,
+          )
+        : snapshot.state,
+    [deferred, snapshot.state],
+  );
+  const { lists: allLists, orders } = shown;
   const lists = useMemo(
     () =>
       inUserOrder(
@@ -116,47 +201,47 @@ export function useGroceryStore({ server, session, onSessionEnded }: Options) {
         return null;
       }
       const id = createId();
-      client.dispatch({ type: 'createList', id, name, by: person });
+      dispatch({ type: 'createList', id, name, by: person });
       return id;
     },
-    [client, person],
+    [dispatch, person],
   );
 
   const renameList = useCallback(
     (listId: string, name: string) =>
-      client.dispatch({ type: 'renameList', listId, name }),
-    [client],
+      dispatch({ type: 'renameList', listId, name }),
+    [dispatch],
   );
 
   /** Owner only: hides the list from everyone (kept for audit). */
   const deleteList = useCallback(
     (listId: string) => {
-      client.dispatch({ type: 'deleteList', listId, by: person });
+      dispatch({ type: 'deleteList', listId, by: person });
       setActiveTrip(listId, null);
     },
-    [client, person, setActiveTrip],
+    [dispatch, person, setActiveTrip],
   );
 
   /** A member who is not the owner stops seeing the list. */
   const leaveList = useCallback(
     (listId: string) => {
-      client.dispatch({ type: 'removeMember', listId, userId: person.id });
+      dispatch({ type: 'removeMember', listId, userId: person.id });
       setActiveTrip(listId, null);
     },
-    [client, person, setActiveTrip],
+    [dispatch, person, setActiveTrip],
   );
 
   /** Owner only. */
   const removeMember = useCallback(
     (listId: string, userId: string) =>
-      client.dispatch({ type: 'removeMember', listId, userId }),
-    [client],
+      dispatch({ type: 'removeMember', listId, userId }),
+    [dispatch],
   );
 
   const revokeInvite = useCallback(
     (listId: string, inviteId: string) =>
-      client.dispatch({ type: 'revokeInvite', listId, inviteId }),
-    [client],
+      dispatch({ type: 'revokeInvite', listId, inviteId }),
+    [dispatch],
   );
 
   /**
@@ -172,30 +257,28 @@ export function useGroceryStore({ server, session, onSessionEnded }: Options) {
   /** The owner or the trip's shopper only (checked by the server). */
   const deleteTrip = useCallback(
     (listId: string, tripId: string) =>
-      client.dispatch({ type: 'deleteTrip', listId, tripId, by: person }),
-    [client, person],
+      defer('Trip deleted', [
+        { type: 'deleteTrip', listId, tripId, by: person },
+      ]),
+    [defer, person],
   );
 
   const deleteTripItems = useCallback(
     (listId: string, tripId: string, itemIds: string[]) =>
-      client.dispatch({
-        type: 'deleteTripItems',
-        listId,
-        tripId,
-        itemIds,
-        by: person,
-      }),
-    [client, person],
+      defer(countLabel(itemIds.length, 'deleted'), [
+        { type: 'deleteTripItems', listId, tripId, itemIds, by: person },
+      ]),
+    [defer, person],
   );
 
   const reorder = useCallback(
     (ordered: GroceryList[]) =>
-      client.dispatch({
+      dispatch({
         type: 'reorderLists',
         listIds: ordered.map(list => list.id),
         by: person,
       }),
-    [client, person],
+    [dispatch, person],
   );
 
   /** Moves a list one place up (-1) or down (+1). */
@@ -225,6 +308,12 @@ export function useGroceryStore({ server, session, onSessionEnded }: Options) {
 
   return {
     client,
+    /** Sends a change. Use this rather than client.dispatch. */
+    dispatch,
+    /** Makes changes that can be undone for a few seconds. */
+    defer,
+    /** The change that can still be undone, if any. */
+    undoable: deferred && { id: deferred.id, label: deferred.label, undo },
     server,
     person,
     loaded: snapshot.loaded && tripsLoaded,

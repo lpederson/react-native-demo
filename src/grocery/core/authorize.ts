@@ -8,7 +8,8 @@ import { isMember } from './view';
  * else), or null to refuse it.
  *
  * - Anyone signed in can create a list; they own it.
- * - Members can change items, rename the list, invite and revoke invites.
+ * - Members can change items, rename the list, invite and revoke invites,
+ *   and move items to another list they are a member of.
  * - Only the owner can delete the list or remove other members; a member
  *   other than the owner can leave.
  * - Only the owner, or the trip's shopper, can delete from the history.
@@ -67,6 +68,11 @@ export function authorize(
       return record && (isOwner || record.shopper.id === user.id)
         ? { ...action, by: user }
         : null;
+    }
+    case 'moveItems': {
+      // Both lists must be theirs.
+      const to = state.lists.find(l => l.id === action.toListId);
+      return to && !to.deleted && isMember(to, user.id) ? action : null;
     }
     case 'deleteItem':
     case 'renameItem':

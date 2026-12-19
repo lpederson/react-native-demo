@@ -80,23 +80,88 @@ export function SelectCircle({ checked }: { checked: boolean }) {
 
 /**
  * Big, well-spaced buttons pinned to the bottom of the screen, within easy
- * reach of a thumb. Place it after the screen's ScrollView.
+ * reach of a thumb. Place it after the screen's ScrollView. With `onMove`,
+ * the buttons take two rows.
  */
 export function SelectionBar({
   count,
   allSelected,
   onToggleAll,
   onDelete,
+  onMove,
   onCancel,
 }: {
   count: number;
   allSelected: boolean;
   onToggleAll: () => void;
   onDelete: () => void;
+  onMove?: () => void;
   onCancel: () => void;
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const toggleAll = (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onToggleAll}
+      style={({ pressed }) => [
+        styles.button,
+        { borderColor: colors.accent, borderWidth: 1.5 },
+        pressed && styles.pressed,
+      ]}
+    >
+      <Text style={[styles.buttonText, { color: colors.accent }]}>
+        {allSelected ? 'Select none' : 'Select all'}
+      </Text>
+    </Pressable>
+  );
+  const move = onMove && (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Move ${count} selected`}
+      disabled={count === 0}
+      onPress={onMove}
+      style={({ pressed }) => [
+        styles.button,
+        { backgroundColor: colors.accent },
+        count === 0 && styles.disabled,
+        pressed && styles.pressed,
+      ]}
+    >
+      <Text style={[styles.buttonText, { color: colors.accentText }]}>
+        Move
+      </Text>
+    </Pressable>
+  );
+  const remove = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Delete ${count} selected`}
+      disabled={count === 0}
+      onPress={onDelete}
+      style={({ pressed }) => [
+        styles.button,
+        { backgroundColor: colors.danger },
+        count === 0 && styles.disabled,
+        pressed && styles.pressed,
+      ]}
+    >
+      <Text style={[styles.buttonText, styles.onDanger]}>Delete</Text>
+    </Pressable>
+  );
+  const cancel = (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onCancel}
+      style={({ pressed }) => [
+        styles.button,
+        { backgroundColor: colors.background },
+        pressed && styles.pressed,
+      ]}
+    >
+      <Text style={[styles.buttonText, { color: colors.text }]}>Cancel</Text>
+    </Pressable>
+  );
   return (
     <View
       style={[
@@ -114,48 +179,24 @@ export function SelectionBar({
       >
         {count} selected
       </Text>
-      <View style={styles.buttons}>
-        <Pressable
-          accessibilityRole="button"
-          onPress={onToggleAll}
-          style={({ pressed }) => [
-            styles.button,
-            { borderColor: colors.accent, borderWidth: 1.5 },
-            pressed && styles.pressed,
-          ]}
-        >
-          <Text style={[styles.buttonText, { color: colors.accent }]}>
-            {allSelected ? 'Select none' : 'Select all'}
-          </Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Delete ${count} selected`}
-          disabled={count === 0}
-          onPress={onDelete}
-          style={({ pressed }) => [
-            styles.button,
-            { backgroundColor: colors.danger },
-            count === 0 && styles.disabled,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Text style={[styles.buttonText, styles.onDanger]}>Delete</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          onPress={onCancel}
-          style={({ pressed }) => [
-            styles.button,
-            { backgroundColor: colors.background },
-            pressed && styles.pressed,
-          ]}
-        >
-          <Text style={[styles.buttonText, { color: colors.text }]}>
-            Cancel
-          </Text>
-        </Pressable>
-      </View>
+      {move ? (
+        <>
+          <View style={styles.buttons}>
+            {toggleAll}
+            {cancel}
+          </View>
+          <View style={styles.buttons}>
+            {move}
+            {remove}
+          </View>
+        </>
+      ) : (
+        <View style={styles.buttons}>
+          {toggleAll}
+          {remove}
+          {cancel}
+        </View>
+      )}
     </View>
   );
 }

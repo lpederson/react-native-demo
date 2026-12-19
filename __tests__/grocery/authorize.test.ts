@@ -226,3 +226,27 @@ test('inUserOrder puts unplaced lists last, in their original order', () => {
   expect(ids(['c', 'a'])).toEqual(['c', 'a', 'b', 'd']);
   expect(ids(undefined)).toEqual(['a', 'b', 'c', 'd']);
 });
+
+describe('moving items', () => {
+  const state = [
+    { type: 'createList', id: 'M', name: 'Mine too', by: member },
+  ].reduce(
+    (current, action) => applyAction(current, action as GroceryAction, 1),
+    setup(),
+  );
+  const move = (toListId: string): GroceryAction => ({
+    type: 'moveItems',
+    listId: 'L',
+    toListId,
+    itemIds: ['milk'],
+  });
+
+  test('needs both lists to be the user’s', () => {
+    expect(authorize(state, member, move('M'))).toEqual(move('M'));
+    // Olivia is not on Max's list; nobody else is on Secret.
+    expect(authorize(state, owner, move('M'))).toBeNull();
+    expect(authorize(state, member, move('S'))).toBeNull();
+    expect(authorize(state, member, move('missing'))).toBeNull();
+    expect(authorize(state, stranger, move('S'))).toBeNull();
+  });
+});

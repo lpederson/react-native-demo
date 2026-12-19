@@ -1,17 +1,12 @@
 import { useState } from 'react';
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import type { GroceryItem, InputSource } from '../core/types';
-import { useNameField } from '../useNameField';
+import type { GroceryItem, InputSource, ItemDetails } from '../core/types';
+import type { Section } from '../sections';
+import type { AddResult, MoveTarget } from '../useListController';
 import AddItemBar from './AddItemBar';
 import { SelectCircle, SelectionBar, useSelection } from './Selection';
+import { ItemEditor, MoveSheet } from './Sheet';
 import { useColors } from '../../theme';
 
 interface Props {
@@ -21,9 +16,16 @@ interface Props {
   shopping: boolean;
   /** Items others added during this trip; shown with a "New" badge. */
   newItemIds: Set<string>;
-  onAdd: (text: string, source: InputSource) => number;
+  /** While shopping, `toBuy` by store section, to show it that way. */
+  sections?: { section: Section; items: GroceryItem[] }[] | null;
+  onAdd: (text: string, source: InputSource) => AddResult;
+  suggest?: (query: string) => string[];
+  onAddNames?: (names: string[]) => AddResult;
   onDeleteItems: (ids: string[]) => void;
-  onRename: (item: GroceryItem, name: string) => void;
+  onEdit: (item: GroceryItem, details: ItemDetails) => void;
+  /** The user's other lists, to move selected items to. */
+  otherLists?: { id: string; name: string }[];
+  onMoveItems?: (ids: string[], target: MoveTarget) => void;
   onStartShopping: () => void;
   onFinishShopping: () => void;
   onCheckOff: (item: GroceryItem) => void;
@@ -31,9 +33,10 @@ interface Props {
 }
 
 /**
- * One list. Outside shopping mode, tap an item to rename it, or long-press
- * to select items and delete them together. In shopping mode, tap an item
- * once it is in the cart.
+ * One list. Outside shopping mode, tap an item to edit it (name, quantity,
+ * note), or long-press to select items to delete or move together. In
+ * shopping mode, items are grouped by store section; tap one once it is in
+ * the cart.
  */
 export default function GroceryListView(props: Props) {
   const colors = useColors();
@@ -44,13 +47,12 @@ export default function GroceryListView(props: Props) {
     !shopping,
   );
   const { selecting } = selection;
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const renaming = shopping || selecting ? null : renamingId;
-
-  const startSelecting = (item: GroceryItem) => {
-    setRenamingId(null);
-    selection.start(item.id);
-  };
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const editing =
+    shopping || selecting
+      ? null
+      : toBuy.find(item => item.id === editingId) ?? null;
+  const [moving, setMoving] = useState(false);
 
   const deleteSelected = () => {
     if (selection.selectedIds.length === 0) {
@@ -104,15 +106,82 @@ export default function GroceryListView(props: Props) {
     );
   }
 
+  const { onMoveItems } = props;
   const selectionBar = selecting && (
     <SelectionBar
       count={selection.selectedIds.length}
       allSelected={selection.allSelected}
       onToggleAll={selection.toggleAll}
       onDelete={deleteSelected}
+      onMove={onMoveItems && (() => setMoving(true))}
       onCancel={selection.cancel}
     />
   );
+
+  const renderRow = (item: GroceryItem, index: number) => (
+    <ItemRow
+      key={item.id}
+      item={item}
+      divider={index > 0}
+      isNew={props.newItemIds.has(item.id)}
+      mode={
+        shopping
+          ? 'shopping'
+          : selecting
+          ? selection.isSelected(item.id)
+            ? 'selected'
+            : 'unselected'
+          : 'normal'
+      }
+      onPress={() => {
+        if (shopping) {
+          props.onCheckOff(item);
+        } else if (selecting) {
+          selection.toggle(item.id);
+        } else {
+          setEditingId(item.id);
+        }
+      }}
+      onLongPress={() => selection.start(item.id)}
+    />
+  );
+
+  let rows;
+  if (toBuy.length === 0) {
+    rows = (
+      <View style={[styles.list, { backgroundColor: colors.card }]}>
+        <Text style={[styles.empty, { color: colors.muted }]}>
+          {shopping ? 'Everything is in a cart.' : 'The list is empty.'}
+        </Text>
+      </View>
+    );
+  } else if (shopping && props.sections) {
+    rows = props.sections.map(group => (
+      <View key={group.section}>
+        <Text
+          accessibilityRole="header"
+          style={[styles.sectionTitle, { color: colors.muted }]}
+        >
+          {group.section.toUpperCase()}
+        </Text>
+        <View
+          style={[
+            styles.list,
+            styles.sectionList,
+            { backgroundColor: colors.card },
+          ]}
+        >
+          {group.items.map(renderRow)}
+        </View>
+      </View>
+    ));
+  } else {
+    rows = (
+      <View style={[styles.list, { backgroundColor: colors.card }]}>
+        {toBuy.map(renderRow)}
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -120,56 +189,20 @@ export default function GroceryListView(props: Props) {
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
-        {!selecting && <AddItemBar onAdd={props.onAdd} />}
+        {!selecting && (
+          <AddItemBar
+            onAdd={props.onAdd}
+            suggest={shopping ? undefined : props.suggest}
+            onAddNames={props.onAddNames}
+          />
+        )}
         {modeBar}
 
-        <View style={[styles.list, { backgroundColor: colors.card }]}>
-          {toBuy.length === 0 ? (
-            <Text style={[styles.empty, { color: colors.muted }]}>
-              {shopping ? 'Everything is in a cart.' : 'The list is empty.'}
-            </Text>
-          ) : (
-            toBuy.map((item, index) => (
-              <ItemRow
-                key={item.id}
-                item={item}
-                divider={index > 0}
-                isNew={props.newItemIds.has(item.id)}
-                mode={
-                  shopping
-                    ? 'shopping'
-                    : selecting
-                    ? selection.isSelected(item.id)
-                      ? 'selected'
-                      : 'unselected'
-                    : renaming === item.id
-                    ? 'renaming'
-                    : 'normal'
-                }
-                onPress={() => {
-                  if (shopping) {
-                    props.onCheckOff(item);
-                  } else if (selecting) {
-                    selection.toggle(item.id);
-                  } else {
-                    setRenamingId(item.id);
-                  }
-                }}
-                onLongPress={() => startSelecting(item)}
-                onRename={name => props.onRename(item, name)}
-                onRenameDone={() =>
-                  setRenamingId(current =>
-                    current === item.id ? null : current,
-                  )
-                }
-              />
-            ))
-          )}
-        </View>
+        {rows}
 
         {!shopping && !selecting && toBuy.length > 0 && (
           <Text style={[styles.note, { color: colors.muted }]}>
-            Tap an item to rename it. Long-press to select several.
+            Tap an item to edit it. Long-press to select several.
           </Text>
         )}
 
@@ -211,7 +244,9 @@ export default function GroceryListView(props: Props) {
                       { color: colors.muted },
                     ]}
                   >
-                    {item.name}
+                    {item.quantity
+                      ? `${item.quantity} ${item.name}`
+                      : item.name}
                   </Text>
                 </Pressable>
               ))}
@@ -220,11 +255,29 @@ export default function GroceryListView(props: Props) {
         )}
       </ScrollView>
       {selectionBar}
+      {editing && (
+        <ItemEditor
+          item={editing}
+          onSave={details => props.onEdit(editing, details)}
+          onClose={() => setEditingId(null)}
+        />
+      )}
+      {moving && selecting && onMoveItems && (
+        <MoveSheet
+          count={selection.selectedIds.length}
+          lists={props.otherLists ?? []}
+          onMove={target => {
+            onMoveItems(selection.selectedIds, target);
+            selection.cancel();
+          }}
+          onClose={() => setMoving(false)}
+        />
+      )}
     </View>
   );
 }
 
-type RowMode = 'normal' | 'renaming' | 'shopping' | 'selected' | 'unselected';
+type RowMode = 'normal' | 'shopping' | 'selected' | 'unselected';
 
 function ItemRow({
   item,
@@ -233,8 +286,6 @@ function ItemRow({
   mode,
   onPress,
   onLongPress,
-  onRename,
-  onRenameDone,
 }: {
   item: GroceryItem;
   divider: boolean;
@@ -242,47 +293,13 @@ function ItemRow({
   mode: RowMode;
   onPress: () => void;
   onLongPress: () => void;
-  onRename: (name: string) => void;
-  onRenameDone: () => void;
 }) {
   const colors = useColors();
-  const name = useNameField(item.name, onRename);
   const selectable = mode === 'selected' || mode === 'unselected';
-  const rowStyle = [
-    styles.row,
-    divider && {
-      borderTopColor: colors.border,
-      borderTopWidth: StyleSheet.hairlineWidth,
-    },
-  ];
-
-  if (mode === 'renaming') {
-    return (
-      <View style={rowStyle}>
-        <TextInput
-          accessibilityLabel={`Name of ${item.name}`}
-          value={name.text}
-          onChangeText={name.onChangeText}
-          onEndEditing={() => {
-            name.commit();
-            onRenameDone();
-          }}
-          autoFocus
-          selectTextOnFocus
-          returnKeyType="done"
-          style={[
-            styles.itemName,
-            styles.renameInput,
-            { color: colors.text, backgroundColor: colors.background },
-          ]}
-        />
-      </View>
-    );
-  }
-
   const hint = {
     shopping: 'Checks the item off',
-    normal: 'Renames the item. Long-press to select several items.',
+    normal:
+      'Edits the name, quantity and note. Long-press to select several items.',
     selected: 'Deselects the item',
     unselected: 'Selects the item',
   }[mode];
@@ -306,7 +323,14 @@ function ItemRow({
       }}
       onPress={onPress}
       onLongPress={mode === 'normal' ? onLongPress : undefined}
-      style={({ pressed }) => [rowStyle, pressed && styles.pressed]}
+      style={({ pressed }) => [
+        styles.row,
+        divider && {
+          borderTopColor: colors.border,
+          borderTopWidth: StyleSheet.hairlineWidth,
+        },
+        pressed && styles.pressed,
+      ]}
     >
       {mode === 'shopping' && (
         <View style={[styles.circle, { borderColor: colors.muted }]} />
@@ -314,7 +338,16 @@ function ItemRow({
       {selectable && <SelectCircle checked={mode === 'selected'} />}
       <View style={styles.rowText}>
         <View style={styles.nameRow}>
-          <Text style={[styles.itemName, { color: colors.text }]}>
+          {item.quantity ? (
+            <Text
+              style={[styles.itemName, styles.quantity, { color: colors.text }]}
+            >
+              {item.quantity}
+            </Text>
+          ) : null}
+          <Text
+            style={[styles.itemName, styles.nameText, { color: colors.text }]}
+          >
             {item.name}
           </Text>
           {isNew && (
@@ -325,6 +358,11 @@ function ItemRow({
             </View>
           )}
         </View>
+        {item.note ? (
+          <Text style={[styles.itemNote, { color: colors.text }]}>
+            {item.note}
+          </Text>
+        ) : null}
         <Text style={[styles.meta, { color: colors.muted }]}>
           {item.source === 'voice' ? '🎤 ' : ''}
           {item.addedBy.name}
@@ -337,13 +375,11 @@ function ItemRow({
 const styles = StyleSheet.create({
   container: { flex: 1 },
   selectHint: { marginTop: 16, fontSize: 15, textAlign: 'center' },
-  renameInput: {
-    flex: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: 6,
-  },
-  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  quantity: { fontWeight: '700' },
+  nameText: { flexShrink: 1 },
+  itemNote: { marginTop: 2, fontSize: 14, fontStyle: 'italic' },
+  sectionList: { marginTop: 6 },
   badge: { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 },
   badgeText: { fontSize: 12, fontWeight: '700' },
   content: { padding: 16, paddingBottom: 40 },

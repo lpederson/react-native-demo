@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useColors } from '../../theme';
 import type { HistoryItem, HistoryRecord } from '../core/types';
 import { formatDay, formatTime, localDateKey } from '../historyGroups';
+import { itemLabel } from '../parseInput';
 import { SelectCircle, SelectionBar, useSelection } from './Selection';
 
 /** When something happened: the time, plus the date if not the trip's day. */
@@ -48,7 +49,12 @@ export default function TripView({
 
   const details = (item: HistoryItem) => (
     <View style={styles.itemText}>
-      <Text style={[styles.itemName, { color: colors.text }]}>{item.name}</Text>
+      <Text style={[styles.itemName, { color: colors.text }]}>
+        {itemLabel(item)}
+      </Text>
+      {item.note ? (
+        <Text style={[styles.note, { color: colors.text }]}>{item.note}</Text>
+      ) : null}
       <Text style={[styles.meta, { color: colors.muted }]}>
         Added by {item.addedBy.name}, {when(item.addedAt, tripDay)}
       </Text>
@@ -171,6 +177,7 @@ const styles = StyleSheet.create({
   itemText: { flex: 1 },
   itemName: { fontSize: 16 },
   meta: { fontSize: 12, marginTop: 2 },
+  note: { fontSize: 13, marginTop: 2, fontStyle: 'italic' },
   pressed: { opacity: 0.5 },
   hint: { marginTop: 10, fontSize: 13, textAlign: 'center' },
   deleteTrip: {

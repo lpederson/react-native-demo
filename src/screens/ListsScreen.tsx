@@ -21,6 +21,7 @@ import ListsOverview from '../grocery/components/ListsOverview';
 import NamePrompt from '../grocery/components/NamePrompt';
 import ShareView from '../grocery/components/ShareView';
 import TripView from '../grocery/components/TripView';
+import UndoBar from '../grocery/components/UndoBar';
 import { CAN_SWITCH_SERVER } from '../grocery/config';
 import type { HistoryRecord } from '../grocery/core/types';
 import { visibleHistory } from '../grocery/historyGroups';
@@ -334,6 +335,13 @@ function SignedInLists({
       }
     >
       {body}
+      {store.undoable && (
+        <UndoBar
+          key={store.undoable.id}
+          label={store.undoable.label}
+          onUndo={store.undoable.undo}
+        />
+      )}
     </Frame>
   );
 }
@@ -472,9 +480,14 @@ function ListDetail({
       inOtherCarts={controller.inOtherCarts}
       shopping={controller.shopping}
       newItemIds={controller.newItemIds}
+      sections={controller.sections}
       onAdd={controller.addItems}
+      suggest={controller.suggest}
+      onAddNames={controller.addNames}
       onDeleteItems={controller.deleteItems}
-      onRename={controller.renameItem}
+      onEdit={controller.editItem}
+      otherLists={controller.otherLists}
+      onMoveItems={controller.moveItems}
       onStartShopping={controller.startShopping}
       onFinishShopping={controller.finishShopping}
       onCheckOff={controller.checkOff}

@@ -7,7 +7,8 @@ import React from 'react';
 import { PermissionsAndroid, Platform } from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
 
-import AddItemBar from '../../src/grocery/components/AddItemBar';
+import AddItemBar, { NOTICE_MS } from '../../src/grocery/components/AddItemBar';
+import { IDLE_LIMIT_MS } from '../../src/grocery/useSpeechInput';
 
 const voice = Voice as unknown as {
   start: jest.Mock;
@@ -29,7 +30,10 @@ const act = (run: () => unknown) =>
   });
 
 async function setup(added = 1) {
-  const onAdd = jest.fn(() => added);
+  const onAdd = jest.fn(() => ({
+    found: added,
+    alreadyOnList: [] as string[],
+  }));
   let app!: Renderer;
   await act(() => {
     app = ReactTestRenderer.create(<AddItemBar onAdd={onAdd} />);
@@ -109,31 +113,96 @@ test('shows what is heard; adding early cancels, so nothing is added twice', asy
   expect(voice.removeAllListeners).toHaveBeenCalled();
 });
 
-test('Android: the final result is added once speech has finished', async () => {
-  jest.replaceProperty(Platform, 'OS', 'android');
-  jest
-    .spyOn(PermissionsAndroid, 'request')
-    .mockResolvedValue(PermissionsAndroid.RESULTS.GRANTED);
-  const { app, onAdd, input, mic } = await setup();
-  await act(() => input().props.onChangeText('bread rolls'));
-  await act(() => mic().props.onPress());
-  await act(() => voice.onSpeechPartialResults({ value: ['milk and'] }));
-  // Android ends speech first; the final words come after.
-  await act(() => voice.onSpeechEnd());
-  expect(onAdd).not.toHaveBeenCalled();
-  expect(mic().props.accessibilityLabel).toBe('Speak');
+describe('Android', () => {
+  beforeEach(() => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    jest
+      .spyOn(PermissionsAndroid, 'request')
+      .mockResolvedValue(PermissionsAndroid.RESULTS.GRANTED);
+  });
+  afterEach(() => jest.restoreAllMocks());
 
-  await act(() => voice.onSpeechResults({ value: ['milk and eggs'] }));
-  // What was typed first is typed text: split on spaces by the parser.
-  expect(onAdd).toHaveBeenNthCalledWith(1, 'bread rolls', 'text');
-  expect(onAdd).toHaveBeenNthCalledWith(2, 'milk, eggs', 'voice');
-  expect(input().props.value).toBe('');
+  test('each pause adds what was said, and listening goes on until stopped', async () => {
+    const { app, onAdd, input, mic } = await setup();
+    await act(() => input().props.onChangeText('bread rolls'));
+    await act(() => mic().props.onPress());
+    await act(() => voice.onSpeechPartialResults({ value: ['milk and'] }));
+    // Android ends speech first; the final words come after.
+    await act(() => voice.onSpeechEnd());
+    expect(onAdd).not.toHaveBeenCalled();
 
-  // A stray repeat of the result adds nothing more.
-  await act(() => voice.onSpeechResults({ value: ['milk and eggs'] }));
-  expect(onAdd).toHaveBeenCalledTimes(2);
-  await act(() => app.unmount());
-  jest.restoreAllMocks();
+    await act(() => voice.onSpeechResults({ value: ['milk and eggs'] }));
+    // What was typed first is typed text: split on spaces by the parser.
+    expect(onAdd).toHaveBeenNthCalledWith(1, 'bread rolls', 'text');
+    expect(onAdd).toHaveBeenNthCalledWith(2, 'milk, eggs', 'voice');
+    expect(input().props.value).toBe('');
+    // Still listening, in a new session.
+    expect(mic().props.accessibilityLabel).toBe('Stop listening');
+    expect(voice.start).toHaveBeenCalledTimes(2);
+
+    // The next phrase is shown on its own and added after its pause.
+    await act(() => voice.onSpeechPartialResults({ value: ['apples'] }));
+    expect(input().props.value).toBe('apples');
+    await act(() => voice.onSpeechEnd());
+    await act(() => voice.onSpeechResults({ value: ['apples'] }));
+    expect(onAdd).toHaveBeenNthCalledWith(3, 'apples', 'voice');
+    expect(voice.start).toHaveBeenCalledTimes(3);
+
+    // Stopping adds the last phrase and does not listen again.
+    await act(() => voice.onSpeechPartialResults({ value: ['pears'] }));
+    await act(() => mic().props.onPress());
+    expect(voice.stop).toHaveBeenCalled();
+    expect(mic().props.accessibilityLabel).toBe('Speak');
+    await act(() => voice.onSpeechEnd());
+    await act(() => voice.onSpeechResults({ value: ['pears'] }));
+    expect(onAdd).toHaveBeenNthCalledWith(4, 'pears', 'voice');
+    expect(voice.start).toHaveBeenCalledTimes(3);
+
+    // A stray repeat of the result adds nothing more.
+    await act(() => voice.onSpeechResults({ value: ['pears'] }));
+    expect(onAdd).toHaveBeenCalledTimes(4);
+    await act(() => app.unmount());
+  });
+
+  test('silence keeps listening, until it has been quiet too long', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(0);
+    const { app, onAdd, mic, shown } = await setup();
+    await act(() => mic().props.onPress());
+
+    // No speech: not shown, and listening goes on.
+    await act(() => voice.onSpeechError({ error: { message: '7/No match' } }));
+    expect(shown('7/No match')).toBe(false);
+    expect(mic().props.accessibilityLabel).toBe('Stop listening');
+    expect(voice.start).toHaveBeenCalledTimes(2);
+
+    // Hearing something resets the clock.
+    now.mockReturnValue(IDLE_LIMIT_MS - 1);
+    await act(() => voice.onSpeechPartialResults({ value: ['tea'] }));
+    await act(() => voice.onSpeechResults({ value: ['tea'] }));
+    expect(onAdd).toHaveBeenCalledWith('tea', 'voice');
+    now.mockReturnValue(2 * IDLE_LIMIT_MS - 2);
+    await act(() => voice.onSpeechError({ error: { message: '6/No speech' } }));
+    expect(voice.start).toHaveBeenCalledTimes(4);
+
+    // A minute of nothing stops listening.
+    now.mockReturnValue(2 * IDLE_LIMIT_MS);
+    await act(() => voice.onSpeechError({ error: { message: '6/No speech' } }));
+    expect(mic().props.accessibilityLabel).toBe('Speak');
+    expect(voice.start).toHaveBeenCalledTimes(4);
+    expect(shown('6/No speech')).toBe(false);
+    await act(() => app.unmount());
+  });
+
+  test('a failed restart stops listening and says why', async () => {
+    const { app, mic, shown } = await setup();
+    await act(() => mic().props.onPress());
+    voice.start.mockRejectedValueOnce(new Error('Recognizer gone'));
+    await act(() => voice.onSpeechPartialResults({ value: ['jam'] }));
+    await act(() => voice.onSpeechResults({ value: ['jam'] }));
+    expect(shown('Recognizer gone')).toBe(true);
+    expect(mic().props.accessibilityLabel).toBe('Speak');
+    await act(() => app.unmount());
+  });
 });
 
 test('iOS: what was heard is added when listening stops', async () => {
@@ -153,6 +222,17 @@ test('iOS: what was heard is added when listening stops', async () => {
   expect(onAdd).toHaveBeenCalledWith('apples, pears', 'voice');
   expect(input().props.value).toBe('');
   expect(mic().props.accessibilityLabel).toBe('Speak');
+  await act(() => app.unmount());
+});
+
+test('iOS: if the recognizer ends by itself, what was heard is added and listening goes on', async () => {
+  const { app, onAdd, mic } = await setup();
+  await act(() => mic().props.onPress());
+  await act(() => voice.onSpeechResults({ value: ['rice'] }));
+  await act(() => voice.onSpeechEnd());
+  expect(onAdd).toHaveBeenCalledWith('rice', 'voice');
+  expect(mic().props.accessibilityLabel).toBe('Stop listening');
+  expect(voice.start).toHaveBeenCalledTimes(2);
   await act(() => app.unmount());
 });
 
@@ -178,15 +258,16 @@ test('nothing is added when nothing was heard, or after an error', async () => {
   await act(() => app.unmount());
 });
 
-test('shows recognizer errors, but not silence', async () => {
+test('shows recognizer errors, which stop listening', async () => {
   const { app, mic, shown } = await setup();
   await act(() => mic().props.onPress());
-  await act(() => voice.onSpeechError({ error: { message: '7/No match' } }));
-  expect(mic().props.accessibilityLabel).toBe('Speak');
-  expect(shown('7/No match')).toBe(false);
-
   await act(() => voice.onSpeechError({ error: { message: '5/Client' } }));
   expect(shown('5/Client')).toBe(true);
+  expect(mic().props.accessibilityLabel).toBe('Speak');
+  // Late errors from a finished session are ignored.
+  await act(() => voice.onSpeechError({ error: { message: '2/Late' } }));
+  expect(shown('2/Late')).toBe(false);
+  await act(() => mic().props.onPress());
   await act(() => voice.onSpeechError({}));
   expect(shown('Speech recognition failed')).toBe(true);
   await act(() => app.unmount());
@@ -299,4 +380,84 @@ describe('when the recognizer is still busy from the last session', () => {
     jest.advanceTimersByTime(500);
     expect(voice.start).toHaveBeenCalledTimes(starts);
   });
+});
+
+describe('names already on the list', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  test('are named in a note, which goes after a while or when typing', async () => {
+    const onAdd = jest
+      .fn()
+      .mockReturnValueOnce({ found: 3, alreadyOnList: ['eggs'] })
+      .mockReturnValueOnce({ found: 2, alreadyOnList: ['milk', 'tea'] })
+      .mockReturnValueOnce({ found: 3, alreadyOnList: ['a', 'b', 'c'] });
+    let app!: Renderer;
+    await act(() => {
+      app = ReactTestRenderer.create(<AddItemBar onAdd={onAdd} />);
+    });
+    const shown = (text: string) =>
+      app.root.findAll(node => node.props.children === text).length > 0;
+    const input = () =>
+      app.root.find(
+        node => node.props.onChangeText && node.props.placeholder !== undefined,
+      );
+
+    await act(() => input().props.onChangeText('eggs jam ham'));
+    await act(() => input().props.onSubmitEditing());
+    expect(shown('eggs is already on the list.')).toBe(true);
+    await act(() => jest.advanceTimersByTime(NOTICE_MS));
+    expect(shown('eggs is already on the list.')).toBe(false);
+
+    await act(() => input().props.onChangeText('milk tea'));
+    await act(() => input().props.onSubmitEditing());
+    expect(shown('milk and tea are already on the list.')).toBe(true);
+    await act(() => input().props.onChangeText('x'));
+    expect(shown('milk and tea are already on the list.')).toBe(false);
+
+    await act(() => input().props.onSubmitEditing());
+    expect(shown('a, b and c are already on the list.')).toBe(true);
+    await act(() => app.unmount());
+  });
+});
+
+test('suggestions: buy again when empty, matches while typing', async () => {
+  const onAdd = jest.fn(() => ({ found: 1, alreadyOnList: [] }));
+  const onAddNames = jest.fn(() => ({ found: 1, alreadyOnList: [] }));
+  const suggest = jest.fn((query: string) =>
+    query ? ['ice cream'] : ['milk', 'eggs'],
+  );
+  let app!: Renderer;
+  await act(() => {
+    app = ReactTestRenderer.create(
+      <AddItemBar onAdd={onAdd} suggest={suggest} onAddNames={onAddNames} />,
+    );
+  });
+  const shown = (text: string) =>
+    app.root.findAll(node => node.props.children === text).length > 0;
+  const chip = (name: string) =>
+    app.root.find(node => node.props.accessibilityLabel === `Add ${name}`);
+  const input = () =>
+    app.root.find(
+      node => node.props.onChangeText && node.props.placeholder !== undefined,
+    );
+
+  expect(shown('Buy again:')).toBe(true);
+  await act(() => chip('eggs').props.onPress());
+  expect(onAddNames).toHaveBeenCalledWith(['eggs']);
+
+  // The chip replaces the word being typed; the rest stays.
+  await act(() => input().props.onChangeText('2 milk ic'));
+  expect(suggest).toHaveBeenLastCalledWith('ic');
+  expect(shown('Buy again:')).toBe(false);
+  await act(() => chip('ice cream').props.onPress());
+  expect(onAddNames).toHaveBeenLastCalledWith(['ice cream']);
+  expect(input().props.value).toBe('2 milk ');
+
+  // Right after a space, nothing is offered.
+  suggest.mockClear();
+  expect(
+    app.root.findAll(node => /^Add /.test(node.props.accessibilityLabel ?? '')),
+  ).toHaveLength(0);
+  await act(() => app.unmount());
 });

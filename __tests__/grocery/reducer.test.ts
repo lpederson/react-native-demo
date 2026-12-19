@@ -372,3 +372,145 @@ describe('migration from earlier versions', () => {
     expect(migrateAction(current)).toBe(current);
   });
 });
+
+describe('quantities and notes', () => {
+  const addWith = (
+    items: { id: string; name: string; quantity?: string; note?: string }[],
+  ): GroceryAction => ({
+    type: 'addItems',
+    listId: 'L',
+    by: alex,
+    source: 'text',
+    items,
+  });
+  const edit = (fields: {
+    name?: string;
+    quantity?: string;
+    note?: string;
+  }): GroceryAction => ({
+    type: 'renameItem',
+    listId: 'L',
+    id: 'a',
+    name: 'apples',
+    ...fields,
+  });
+
+  test('are kept when adding, tidied, and left out when blank', () => {
+    const list = runOnList([
+      addWith([
+        { id: 'a', name: 'apples', quantity: ' 2  lb ', note: 'ripe ' },
+        { id: 'b', name: 'bread', quantity: '  ', note: '' },
+      ]),
+    ]);
+    expect(list.items[0]).toMatchObject({ quantity: '2 lb', note: 'ripe' });
+    expect(list.items[1]).not.toHaveProperty('quantity');
+    expect(list.items[1]).not.toHaveProperty('note');
+  });
+
+  test('are cut to length, and odd values from a phone are dropped', () => {
+    const list = runOnList([
+      addWith([
+        {
+          id: 'a',
+          name: 'apples',
+          quantity: '9'.repeat(50),
+          note: 'x'.repeat(300),
+        },
+        { id: 'b', name: 'bread', quantity: 7 as unknown as string },
+      ]),
+    ]);
+    expect(list.items[0].quantity).toHaveLength(30);
+    expect(list.items[0].note).toHaveLength(200);
+    expect(list.items[1]).not.toHaveProperty('quantity');
+  });
+
+  test('editing sets them, keeps what is not given, and clears with blank', () => {
+    const start = [addWith([{ id: 'a', name: 'apples', quantity: '2' }])];
+    let list = runOnList([...start, edit({ note: 'green' })]);
+    expect(list.items[0]).toMatchObject({ quantity: '2', note: 'green' });
+
+    list = runOnList([...start, edit({ name: 'red apples', quantity: '' })]);
+    expect(list.items[0].name).toBe('red apples');
+    expect(list.items[0]).not.toHaveProperty('quantity');
+
+    // No change at all keeps the same object.
+    const before = run([
+      { type: 'createList', id: 'L', name: 'Groceries', by: alex },
+      ...start,
+    ]);
+    expect(applyAction(before, edit({ quantity: '2' }), 1)).toBe(before);
+  });
+
+  test('go into the history with the trip', () => {
+    const list = runOnList([
+      addWith([{ id: 'a', name: 'apples', quantity: '2', note: 'ripe' }]),
+      add('bread'),
+      checkOff('a', 't'),
+      checkOff('bread', 't'),
+      finish('t'),
+    ]);
+    expect(list.history[0].items[0]).toMatchObject({
+      name: 'apples',
+      quantity: '2',
+      note: 'ripe',
+    });
+    expect(list.history[0].items[1]).not.toHaveProperty('quantity');
+  });
+});
+
+describe('moving items between lists', () => {
+  const setup = (actions: GroceryAction[] = []) =>
+    run([
+      { type: 'createList', id: 'L', name: 'Groceries', by: alex },
+      { type: 'createList', id: 'M', name: 'Hardware', by: alex },
+      add('milk', 'nails', 'glue'),
+      ...actions,
+    ]);
+  const move = (itemIds: string[], toListId = 'M'): GroceryAction => ({
+    type: 'moveItems',
+    listId: 'L',
+    toListId,
+    itemIds,
+  });
+  const names = (state: GroceryState, id: string) =>
+    state.lists.find(l => l.id === id)!.items.map(i => i.name);
+
+  test('keeps who added them and when', () => {
+    const state = setup([move(['nails', 'glue'])]);
+    expect(names(state, 'L')).toEqual(['milk']);
+    expect(names(state, 'M')).toEqual(['nails', 'glue']);
+    expect(state.lists[1].items[0]).toMatchObject({
+      addedBy: alex,
+      addedAt: 3000,
+    });
+  });
+
+  test('a name already waiting there just leaves this list', () => {
+    const state = setup([
+      {
+        type: 'addItems',
+        listId: 'M',
+        by: sam,
+        source: 'text',
+        items: [{ id: 'n2', name: 'Nails' }],
+      },
+      move(['nails']),
+    ]);
+    expect(names(state, 'L')).toEqual(['milk', 'glue']);
+    expect(names(state, 'M')).toEqual(['Nails']);
+  });
+
+  test('items in a cart stay; nothing happens without a real target', () => {
+    const start = setup([checkOff('nails', 't')]);
+    const after = applyAction(start, move(['nails']), 1);
+    expect(after).toBe(start);
+    expect(applyAction(start, move(['milk'], 'L'), 1)).toBe(start);
+    expect(applyAction(start, move(['milk'], 'nope'), 1)).toBe(start);
+    const deleted = applyAction(
+      start,
+      { type: 'deleteList', listId: 'M', by: alex },
+      1,
+    );
+    expect(applyAction(deleted, move(['milk']), 1)).toBe(deleted);
+  });
+});

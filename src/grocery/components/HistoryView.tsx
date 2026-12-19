@@ -2,6 +2,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { HistoryRecord } from '../core/types';
 import { formatDay, formatTime, groupHistoryByDay } from '../historyGroups';
+import { itemLabel } from '../parseInput';
 import { useColors } from '../../theme';
 
 /** Items shown on each trip's card; the rest are on the trip's own page. */
@@ -74,7 +75,7 @@ export default function HistoryView({
                 {record.items.slice(0, PREVIEW_ITEMS).map(item => (
                   <View key={item.id} style={styles.item}>
                     <Text style={[styles.itemName, { color: colors.text }]}>
-                      {item.name}
+                      {itemLabel(item)}
                     </Text>
                     <Text style={[styles.meta, { color: colors.muted }]}>
                       Added by {item.addedBy.name}

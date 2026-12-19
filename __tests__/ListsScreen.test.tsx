@@ -71,8 +71,15 @@ const party = (): GroceryList => ({
 });
 
 function makeStore(extra: Record<string, unknown> = {}) {
+  const client = { dispatch: jest.fn() };
   return {
-    client: { dispatch: jest.fn() },
+    client,
+    // Sends at once here; holding changes back is tested with the store.
+    dispatch: client.dispatch,
+    defer: jest.fn((_label: string, actions: unknown[]) =>
+      actions.forEach(action => client.dispatch(action)),
+    ),
+    undoable: null as null | { id: string; label: string; undo: () => void },
     server: SERVERS.local,
     person: me,
     loaded: true,
@@ -370,21 +377,36 @@ test('a list: rename it, add, rename and delete items, and go shopping', async (
   );
 
   await press(app, 'milk');
-  await type(app, 'Name of milk', 'oat milk');
+  await act(() => field(app, 'Name').props.onChangeText('oat milk'));
+  await act(() => field(app, 'Quantity').props.onChangeText('2'));
+  await press(app, 'Save');
   expect(mockStore.client.dispatch).toHaveBeenLastCalledWith({
     type: 'renameItem',
     listId: 'costco',
     id: 'milk',
     name: 'oat milk',
+    quantity: '2',
+    note: '',
   });
 
   await longPress(app, 'milk');
   await press(app, 'Delete');
-  expect(mockStore.client.dispatch).toHaveBeenLastCalledWith({
-    type: 'deleteItem',
-    listId: 'costco',
-    id: 'milk',
-  });
+  expect(mockStore.defer).toHaveBeenLastCalledWith('1 item deleted', [
+    { type: 'deleteItem', listId: 'costco', id: 'milk' },
+  ]);
+
+  // Move to another list.
+  await longPress(app, 'milk');
+  await press(app, 'Move');
+  await press(app, 'Party');
+  expect(mockStore.defer).toHaveBeenLastCalledWith('1 item moved to Party', [
+    {
+      type: 'moveItems',
+      listId: 'costco',
+      toListId: 'party',
+      itemIds: ['milk'],
+    },
+  ]);
 
   await press(app, 'Start shopping');
   expect(mockStore.setActiveTrip).toHaveBeenCalledWith('costco', {
@@ -590,5 +612,37 @@ test('every list’s history, from the overview', async () => {
 
   await pressBack();
   expect(hasText(app, 'Edit')).toBe(true);
+  await act(() => app.unmount());
+});
+
+test('the undo bar shows what was done and undoes it', async () => {
+  const undo = jest.fn();
+  mockStore = makeStore({
+    undoable: { id: 'u1', label: '2 items deleted', undo },
+  });
+  const { app } = await render();
+  expect(hasText(app, '2 items deleted')).toBe(true);
+  await press(app, 'Undo');
+  expect(undo).toHaveBeenCalled();
+  await act(() => app.unmount());
+});
+
+test('adding says which names the list already has', async () => {
+  const { app } = await render();
+  await press(app, 'Costco');
+  const addBox = app.root.find(
+    node =>
+      node.props.placeholder === 'Add items, e.g. milk eggs bread' &&
+      node.props.onChangeText,
+  );
+  await act(() => addBox.props.onChangeText('2 milk jam'));
+  await press(app, 'Add');
+  expect(hasText(app, 'milk is already on the list.')).toBe(true);
+  expect(mockStore.client.dispatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: 'addItems',
+      items: [{ id: expect.any(String), name: 'jam' }],
+    }),
+  );
   await act(() => app.unmount());
 });
