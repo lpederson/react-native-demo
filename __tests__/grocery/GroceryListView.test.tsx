@@ -74,6 +74,8 @@ const field = (app: Renderer, label: string) =>
   );
 const editorOpen = (app: Renderer) => hasText(app, 'Edit item');
 
+// The first test to open the editor pays for loading it, which took over
+// Jest's 5 seconds once on CI with coverage on (130 ms locally).
 test('tapping an item edits its name, quantity and note', async () => {
   const { app, props } = setup();
   await act(() => row(app, 'milk').props.onPress());
@@ -99,7 +101,7 @@ test('tapping an item edits its name, quantity and note', async () => {
   expect(editorOpen(app)).toBe(false);
   expect(props.onEdit).toHaveBeenCalledTimes(1);
   await act(() => app.unmount());
-});
+}, 20_000);
 
 test('long-press selects items to delete together', async () => {
   const { app, props } = setup();
