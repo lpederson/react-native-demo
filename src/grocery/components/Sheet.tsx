@@ -6,6 +6,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -13,7 +14,9 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { Section } from '../core/sections';
-import type { ItemDetails } from '../core/types';
+import type { ItemDetails, Person } from '../core/types';
+import type { ListTemplate } from '../templates';
+import { parsePrice } from '../labels';
 import { useColors } from '../../theme';
 
 /** A panel that slides up from the bottom, with a title and Cancel. */
@@ -123,20 +126,42 @@ function PrimaryButton({
   );
 }
 
-/** Edits an item's name, quantity, note and (with `sections`) section. */
+/** What the editor saves: a changed price, or null to remove it. */
+export type EditedItem = ItemDetails & { price?: number | null };
+
+/** "I'll get it": who has the item, and what the user can do about it. */
+export interface ClaimControl {
+  claimedBy?: Person;
+  /** The user is the one getting it. */
+  mine: boolean;
+  /** The user can let it go (they claimed it, or own the list). */
+  canRelease: boolean;
+  onClaim: () => void;
+  onRelease: () => void;
+}
+
+/**
+ * Edits an item's name, quantity, note, price, (with `sections`) section
+ * and (with `staple`) whether the list always needs it.
+ */
 export function ItemEditor({
   item,
   section: shownSection,
   sections,
+  staple: wasStaple,
+  claim,
   onSave,
   onClose,
 }: {
-  item: ItemDetails;
+  item: ItemDetails & { price?: number };
   /** The section the item is in now. */
   section?: Section;
   /** The sections to choose from; without them, no choice is shown. */
   sections?: Section[];
-  onSave: (details: ItemDetails, section?: Section) => void;
+  /** Whether it is one of the list's staples; left out, it is not offered. */
+  staple?: boolean;
+  claim?: ClaimControl;
+  onSave: (details: EditedItem, section?: Section, staple?: boolean) => void;
   onClose: () => void;
 }) {
   const colors = useColors();
@@ -144,16 +169,77 @@ export function ItemEditor({
   const [name, setName] = useState(item.name);
   const [quantity, setQuantity] = useState(item.quantity ?? '');
   const [note, setNote] = useState(item.note ?? '');
+  const [priceText, setPriceText] = useState(
+    // Plain digits, so it reads back the same in every locale.
+    item.price === undefined ? '' : item.price.toFixed(2),
+  );
+  const [staple, setStaple] = useState(wasStaple);
+  const price = parsePrice(priceText);
+  const canSave = !!name.trim() && price !== undefined;
   const save = () => {
-    if (!name.trim()) {
+    if (!canSave) {
       return;
     }
     onSave(
-      { name: name.trim(), quantity: quantity.trim(), note: note.trim() },
+      {
+        name: name.trim(),
+        quantity: quantity.trim(),
+        note: note.trim(),
+        // Only when changed, so an edit does not touch the price otherwise.
+        ...((price ?? undefined) !== item.price && { price }),
+      },
       section,
+      staple,
     );
     onClose();
   };
+  let claimRow = null;
+  if (claim) {
+    const { claimedBy, mine } = claim;
+    const label = mine
+      ? 'You said you’ll get it'
+      : claimedBy
+      ? `${claimedBy.name || 'Someone'} is getting it`
+      : null;
+    const buttonLabel = !claimedBy
+      ? '🙋 I’ll get it'
+      : claim.canRelease
+      ? mine
+        ? 'Let someone else get it'
+        : 'Free it up'
+      : null;
+    claimRow = (
+      <View style={[styles.field, styles.claimRow]}>
+        {label && (
+          <Text style={[styles.claimText, { color: colors.text }]}>
+            🙋 {label}
+          </Text>
+        )}
+        {buttonLabel && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              if (claimedBy) {
+                claim.onRelease();
+              } else {
+                claim.onClaim();
+              }
+              onClose();
+            }}
+            style={({ pressed }) => [
+              styles.chip,
+              { backgroundColor: colors.card },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.chipText, { color: colors.accent }]}>
+              {buttonLabel}
+            </Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  }
   return (
     <Sheet title="Edit item" onClose={onClose}>
       <ScrollView
@@ -187,6 +273,39 @@ export function ItemEditor({
           returnKeyType="done"
           onSubmitEditing={save}
         />
+        <Field
+          label="Price"
+          value={priceText}
+          onChangeText={setPriceText}
+          placeholder="e.g. 4.50"
+          keyboardType="decimal-pad"
+          maxLength={12}
+          returnKeyType="done"
+          onSubmitEditing={save}
+        />
+        {price === undefined && (
+          <Text style={[styles.error, { color: colors.danger }]}>
+            Type a price like 4.50, or leave it empty.
+          </Text>
+        )}
+        {staple !== undefined && (
+          <View style={[styles.field, styles.switchRow]}>
+            <View style={styles.switchText}>
+              <Text style={[styles.switchLabel, { color: colors.text }]}>
+                Staple on this list
+              </Text>
+              <Text style={[styles.label, { color: colors.muted }]}>
+                Always needed: add it again with one tap.
+              </Text>
+            </View>
+            <Switch
+              accessibilityLabel="Staple on this list"
+              value={staple}
+              onValueChange={setStaple}
+            />
+          </View>
+        )}
+        {claimRow}
         {sections && (
           <View style={styles.field}>
             <Text style={[styles.label, { color: colors.muted }]}>Section</Text>
@@ -220,7 +339,129 @@ export function ItemEditor({
             </View>
           </View>
         )}
-        <PrimaryButton label="Save" disabled={!name.trim()} onPress={save} />
+        <PrimaryButton label="Save" disabled={!canSave} onPress={save} />
+      </ScrollView>
+    </Sheet>
+  );
+}
+
+/** Ready-made lists, and copies of the user's own, to start a list from. */
+export function TemplateSheet({
+  templates,
+  copies,
+  onChoose,
+  onClose,
+}: {
+  templates: ListTemplate[];
+  /** The user's lists, as templates: "Weekly shop (copy)". */
+  copies: ListTemplate[];
+  onChoose: (template: ListTemplate) => void;
+  onClose: () => void;
+}) {
+  const colors = useColors();
+  const row = (template: ListTemplate, index: number) => (
+    <Pressable
+      key={template.id}
+      accessibilityRole="button"
+      accessibilityLabel={`${template.name}, ${template.items.length} item${
+        template.items.length === 1 ? '' : 's'
+      }`}
+      onPress={() => {
+        onChoose(template);
+        onClose();
+      }}
+      style={({ pressed }) => [
+        styles.listRow,
+        index > 0 && {
+          borderTopColor: colors.border,
+          borderTopWidth: StyleSheet.hairlineWidth,
+        },
+        pressed && styles.pressed,
+      ]}
+    >
+      <Text style={[styles.listName, { color: colors.text }]}>
+        {template.icon} {template.name}
+      </Text>
+      <Text
+        numberOfLines={1}
+        style={[styles.label, styles.templateItems, { color: colors.muted }]}
+      >
+        {template.items.map(item => item.name).join(', ')}
+      </Text>
+    </Pressable>
+  );
+  return (
+    <Sheet title="Start from a template" onClose={onClose}>
+      <ScrollView contentContainerStyle={styles.form}>
+        <View style={[styles.group, { backgroundColor: colors.card }]}>
+          {templates.map(row)}
+        </View>
+        {copies.length > 0 && (
+          <>
+            <Text style={[styles.label, { color: colors.muted }]}>
+              COPY ONE OF YOUR LISTS
+            </Text>
+            <View style={[styles.group, { backgroundColor: colors.card }]}>
+              {copies.map(row)}
+            </View>
+          </>
+        )}
+      </ScrollView>
+    </Sheet>
+  );
+}
+
+/** One choice from a short list, such as a list's type. */
+export function ChoiceSheet<T extends string>({
+  title,
+  options,
+  selected,
+  onChoose,
+  onClose,
+}: {
+  title: string;
+  options: readonly { id: T; label: string; icon?: string }[];
+  selected: T;
+  onChoose: (id: T) => void;
+  onClose: () => void;
+}) {
+  const colors = useColors();
+  return (
+    <Sheet title={title} onClose={onClose}>
+      <ScrollView style={[styles.lists, { backgroundColor: colors.card }]}>
+        {options.map((option, index) => {
+          const chosen = option.id === selected;
+          return (
+            <Pressable
+              key={option.id}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: chosen }}
+              onPress={() => {
+                onChoose(option.id);
+                onClose();
+              }}
+              style={({ pressed }) => [
+                styles.listRow,
+                styles.choiceRow,
+                index > 0 && {
+                  borderTopColor: colors.border,
+                  borderTopWidth: StyleSheet.hairlineWidth,
+                },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.listName, { color: colors.text }]}>
+                {option.icon ? `${option.icon}  ` : ''}
+                {option.label}
+              </Text>
+              {chosen && (
+                <Text style={[styles.listName, { color: colors.accent }]}>
+                  ✓
+                </Text>
+              )}
+            </Pressable>
+          );
+        })}
       </ScrollView>
     </Sheet>
   );
@@ -334,13 +575,27 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   primaryText: { fontSize: 17, fontWeight: '600' },
-  lists: { borderRadius: 10, maxHeight: 260 },
+  lists: { borderRadius: 10, maxHeight: 360 },
   listRow: { paddingHorizontal: 16, paddingVertical: 14 },
   listName: { fontSize: 17 },
+  choiceRow: { flexDirection: 'row', justifyContent: 'space-between' },
   form: { gap: 12 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14 },
   chipText: { fontSize: 14 },
   disabled: { opacity: 0.4 },
   pressed: { opacity: 0.5 },
+  error: { fontSize: 13, marginLeft: 4, marginTop: -6 },
+  group: { borderRadius: 10, overflow: 'hidden' },
+  templateItems: { marginLeft: 0, marginTop: 2 },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  switchText: { flex: 1, gap: 2 },
+  switchLabel: { fontSize: 17, marginLeft: 4 },
+  claimRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  claimText: { fontSize: 15, marginLeft: 4, flexShrink: 1 },
 });

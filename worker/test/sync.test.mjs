@@ -382,6 +382,95 @@ describe('lists and sharing', () => {
   });
 });
 
+describe('invite links and deleting an account', () => {
+  test('a link lets someone join, once replaced it stops working', async () => {
+    const owner = await signIn('olive@example.com', 'Olive');
+    const guest = await signIn('gus@example.com', 'Gus');
+    const ownerSocket = await connect(owner.token);
+    await ownerSocket.acked(
+      ownerSocket.act({ type: 'createList', id: 'L1', name: 'Party', by: owner.user }),
+    );
+
+    const stranger = await call('POST', '/lists/L1/link', { token: guest.token });
+    assert.equal(stranger.status, 403);
+
+    const made = await call('POST', '/lists/L1/link', { token: owner.token });
+    assert.equal(made.status, 200);
+    const code = made.body.url.split('/join/')[1];
+    assert.match(made.body.url, /^http:\/\/localhost:\d+\/join\/[\w-]{16,}$/);
+
+    // The page names no list, and hands the code to the app.
+    const page = await fetch(made.body.url);
+    const html = await page.text();
+    assert.equal(page.status, 200);
+    assert.ok(html.includes(`shoplist://join/${code}`));
+    assert.ok(!html.includes('Party'));
+
+    // Phones never see the code's hash.
+    const view = await ownerSocket.acked(ownerSocket.act({ type: 'hello' }));
+    assert.equal(view.lists[0].inviteLinks.length, 1);
+    assert.equal(view.lists[0].inviteLinks[0].codeHash, undefined);
+
+    const joined = await call('POST', '/join', { token: guest.token, body: { code } });
+    assert.deepEqual(joined.body, { listId: 'L1', name: 'Party' });
+    const exported = await call('GET', '/admin/export', { token: ADMIN });
+    const list = exported.body.state.lists.find(l => l.id === 'L1');
+    assert.deepEqual(list.members.map(m => m.name), ['Olive', 'Gus']);
+
+    // A new link replaces the old one.
+    await call('POST', '/lists/L1/link', { token: owner.token });
+    const late = await signIn('lou@example.com', 'Lou');
+    const refused = await call('POST', '/join', { token: late.token, body: { code } });
+    assert.equal(refused.status, 404);
+    const bad = await call('POST', '/join', { token: late.token, body: { code: 'x' } });
+    assert.equal(bad.status, 400);
+  });
+
+  test('deleting an account forgets the person everywhere', async () => {
+    const owner = await signIn('dee@example.com', 'Dee');
+    const friend = await signIn('fran@example.com', 'Fran');
+    const ownerSocket = await connect(owner.token);
+    await ownerSocket.acked(
+      ownerSocket.act({ type: 'createList', id: 'D1', name: 'Shared', by: owner.user }),
+    );
+    await ownerSocket.acked(
+      ownerSocket.act({ type: 'createList', id: 'D2', name: 'Solo', by: owner.user }),
+    );
+    await ownerSocket.acked(
+      ownerSocket.act({
+        type: 'addItems',
+        listId: 'D1',
+        by: owner.user,
+        source: 'text',
+        items: [{ id: 'd-milk', name: 'milk' }],
+      }),
+    );
+    await call('POST', '/lists/D1/invites', {
+      token: owner.token,
+      body: { contact: 'fran@example.com' },
+    });
+
+    const deleted = await call('DELETE', '/me', { token: owner.token });
+    assert.deepEqual(deleted.body, { deleted: true });
+    assert.equal(await ownerSocket.closed(), 4001);
+    assert.equal((await call('GET', '/me', { token: owner.token })).status, 401);
+
+    const exported = await call('GET', '/admin/export', { token: ADMIN });
+    const shared = exported.body.state.lists.find(l => l.id === 'D1');
+    const solo = exported.body.state.lists.find(l => l.id === 'D2');
+    // The shared list is Fran's now; the solo list is gone.
+    assert.equal(shared.ownerId, friend.user.id);
+    assert.deepEqual(shared.members.map(m => m.name), ['Fran']);
+    assert.equal(shared.items[0].addedBy.name, 'Former member');
+    assert.ok(solo.deleted);
+    assert.ok(!JSON.stringify(exported.body).includes('"Dee"'));
+
+    // Signing in again with the address makes a new, empty account.
+    const again = await signIn('dee@example.com');
+    assert.notEqual(again.user.id, owner.user.id);
+  });
+});
+
 describe('admin', () => {
   test('needs the admin token, and can hand old lists to an owner', async () => {
     assert.equal((await call('GET', '/admin/export')).status, 403);

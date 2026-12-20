@@ -3,14 +3,22 @@
  */
 
 import { useEffect, useState } from 'react';
-import { StatusBar, StyleSheet, useColorScheme, View } from 'react-native';
+import {
+  Linking,
+  StatusBar,
+  StyleSheet,
+  useColorScheme,
+  View,
+} from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { AuthProvider } from './src/auth/AuthContext';
 import ListsScreen from './src/screens/ListsScreen';
 import { loadServerTarget } from './src/grocery/config';
+import { joinCodeFrom, setPendingJoin } from './src/grocery/pendingJoin';
 import ProfileScreen from './src/screens/ProfileScreen';
 import WelcomeScreen from './src/screens/WelcomeScreen';
+import { loadGroupingPreference } from './src/storage/groupingPreference';
 import { checkAndMarkFirstLaunch } from './src/storage/launchState';
 import {
   applyThemePreference,
@@ -34,12 +42,32 @@ function App() {
       // Which sync server the lists use (switchable in debug builds).
       .then(loadServerTarget)
       .catch(error => console.warn('Could not read sync server setting', error))
+      .then(loadGroupingPreference)
+      .catch(error => console.warn('Could not read grouping setting', error))
       .then(checkAndMarkFirstLaunch)
       .then(isFirstLaunch => setScreen(isFirstLaunch ? 'welcome' : 'lists'))
       .catch(error => {
         console.warn('Could not read launch state', error);
         setScreen('lists');
       });
+  }, []);
+
+  // Invite links (shoplist://join/CODE): the lists join once signed in.
+  useEffect(() => {
+    const open = (url: string | null | undefined) => {
+      const code = joinCodeFrom(url);
+      if (code) {
+        setPendingJoin(code);
+        setScreen(current => (current === 'profile' ? 'lists' : current));
+      }
+    };
+    Linking.getInitialURL()
+      .then(open)
+      .catch(() => {});
+    const subscription = Linking.addEventListener('url', event =>
+      open(event.url),
+    );
+    return () => subscription.remove();
   }, []);
 
   return (

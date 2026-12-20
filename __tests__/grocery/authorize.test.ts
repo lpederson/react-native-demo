@@ -262,3 +262,25 @@ test('members can put items in a section; others cannot', () => {
   expect(authorize(state, member, put)).toEqual(put);
   expect(authorize(state, stranger, put)).toBeNull();
 });
+
+test('members can change a list’s type; others cannot', () => {
+  const state = setup();
+  const change: GroceryAction = {
+    type: 'setListKind',
+    listId: 'L',
+    kind: 'hardware',
+  };
+  expect(authorize(state, member, change)).toEqual(change);
+  expect(authorize(state, stranger, change)).toBeNull();
+});
+
+test('members can turn a list’s grouping off; others cannot', () => {
+  const state = setup();
+  const change: GroceryAction = {
+    type: 'setListGrouping',
+    listId: 'L',
+    grouped: false,
+  };
+  expect(authorize(state, member, change)).toEqual(change);
+  expect(authorize(state, stranger, change)).toBeNull();
+});

@@ -89,3 +89,27 @@ export const inviteToList = (
     `/lists/${encodeURIComponent(listId)}/invites`,
     { token, body: { contact } },
   );
+
+/** Deletes the account: their name leaves every list, and they are signed out. */
+export const deleteAccount = (server: ServerConfig, token: string) =>
+  request<{ deleted: boolean }>(server, 'DELETE', '/me', { token });
+
+/** A new invite link for the list (replaces the list's last one). */
+export const createInviteLink = (
+  server: ServerConfig,
+  token: string,
+  listId: string,
+) =>
+  request<{ url: string; expiresAt: number }>(
+    server,
+    'POST',
+    `/lists/${encodeURIComponent(listId)}/link`,
+    { token },
+  );
+
+/** Joins the list an invite link was made for. */
+export const joinByLink = (server: ServerConfig, token: string, code: string) =>
+  request<{ listId: string; name: string }>(server, 'POST', '/join', {
+    token,
+    body: { code },
+  });

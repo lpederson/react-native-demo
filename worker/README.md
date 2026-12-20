@@ -1,4 +1,4 @@
-# Lists sync on Cloudflare
+# Shoplist sync on Cloudflare
 
 The server for the app's shared lists: sign-in by email or phone, accounts,
 and the lists themselves, live over a WebSocket. It runs the same reducer as
@@ -20,11 +20,15 @@ the app (`../src/grocery/core/`).
 | `POST /auth/verify` `{contact, code}` | Returns `{token, user, contactHint, isNewUser}`. Creates the account the first time. |
 | `POST /auth/sign-out` | Ends this session, and closes its connections. |
 | `GET /me`, `PATCH /me` `{name}` | The signed-in user; renaming also updates their name on every list. |
+| `DELETE /me` | Deletes the account: the person leaves every list and their name is replaced with "Former member" everywhere (history included); lists they owned go to the next member, or are deleted if nobody else is on them. Their sessions, contacts and codes are deleted. |
+| `POST /lists/:id/link` | Any member makes the list's invite link (replacing the last), valid for 14 days. Returns `{url, expiresAt}`. |
+| `POST /join` `{code}` | Joins the list of an invite link. Returns `{listId, name}`; 404 if the link expired or was replaced. |
+| `GET /join/:code` | The page an invite link opens: a button that opens the app (`shoplist://join/:code`). It shows nothing about the list. |
 | `POST /lists/:id/invites` `{contact}` | Any member invites an address. Someone who already has an account joins at once; anyone else joins when they first sign in with it. |
 | `GET /sync` | The WebSocket. |
 | `GET /admin/export`, `PUT /admin/import`, `POST /admin/claim` `{contact}` | Backups, restores, and giving lists from before sign-in an owner. Need `ADMIN_TOKEN`. |
 
-Everything else needs `Authorization: Bearer <session token>`.
+All but `/auth/start`, `/auth/verify`, `GET /join/:code` and the admin routes need `Authorization: Bearer <session token>`.
 
 ## Personal data
 
@@ -34,6 +38,8 @@ Everything else needs `Authorization: Bearer <session token>`.
   is kept for display.
 - Names, the masked addresses, and the lists (with their items and history)
   are encrypted with AES-256-GCM using `DATA_KEY`. User ids are random.
+- Invite link codes are stored only as keyed hashes, and phones never get
+  them back: the link is shown only on the phone that made it.
 - Session tokens and sign-in codes are stored as hashes. Sessions last 90
   days; codes last 10 minutes.
 - An address can be sent 5 codes, and get 5 wrong, per hour.
@@ -52,7 +58,7 @@ One-time setup:
 1. `npx wrangler login`
 2. Email: in [Resend](https://resend.com), verify a domain you own and create
    an API key. Set `EMAIL_FROM` in `wrangler.jsonc` to an address on that
-   domain, such as `"Lists <signin@yourdomain.com>"`.
+   domain, such as `"Shoplist <signin@yourdomain.com>"`.
 3. SMS: in the [Twilio console](https://console.twilio.com), create a Verify
    service. You need the account SID, an auth token and the service SID
    (`VA…`).

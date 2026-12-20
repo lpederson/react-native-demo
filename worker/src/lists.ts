@@ -14,6 +14,7 @@ import type {
   GroceryAction,
   GroceryState,
   Invite,
+  InviteLink,
   Person,
 } from '../../src/grocery/core/types';
 import { isMember, viewFor } from '../../src/grocery/core/view';
@@ -190,6 +191,54 @@ export class ListsServer extends DurableObject<Env> {
       socket.serializeAttachment({ ...session, user: person });
     }
     await this.apply([{ type: 'renamePerson', person }]);
+  }
+
+  /**
+   * A user deleted their account: they leave every list and their name is
+   * removed (see forgetPerson), and their connections are closed.
+   */
+  async forgetUser(userId: string): Promise<void> {
+    await this.apply([{ type: 'forgetPerson', personId: userId }]);
+    for (const socket of this.ctx.getWebSockets(userId)) {
+      socket.close(SESSION_ENDED, 'Account deleted');
+    }
+  }
+
+  /** Makes `link` the list's invite link, if `by` is a member. */
+  async setInviteLink(
+    by: Person,
+    listId: string,
+    link: InviteLink,
+  ): Promise<'ok' | 'forbidden'> {
+    const list = this.state.lists.find(candidate => candidate.id === listId);
+    if (!list || list.deleted || !isMember(list, by.id)) {
+      return 'forbidden';
+    }
+    await this.apply([{ type: 'addInviteLink', listId, link }]);
+    return 'ok';
+  }
+
+  /**
+   * Adds `user` to the list whose current, unexpired link has this code
+   * hash. Returns the list, or null if no link matches.
+   */
+  async joinByLink(
+    user: Person,
+    codeHash: string,
+  ): Promise<{ listId: string; name: string } | null> {
+    const now = Date.now();
+    const list = this.state.lists.find(
+      candidate =>
+        !candidate.deleted &&
+        (candidate.inviteLinks ?? []).some(
+          link => link.codeHash === codeHash && link.expiresAt > now,
+        ),
+    );
+    if (!list) {
+      return null;
+    }
+    await this.apply([{ type: 'addMember', listId: list.id, person: user }]);
+    return { listId: list.id, name: list.name };
   }
 
   /** Signing out closes that session's open connections. */

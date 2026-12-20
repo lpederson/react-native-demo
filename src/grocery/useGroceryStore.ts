@@ -9,9 +9,16 @@ import {
 
 import { AppState } from 'react-native';
 
-import { ApiError, fetchMe, inviteToList } from '../auth/api';
+import {
+  ApiError,
+  createInviteLink,
+  fetchMe,
+  inviteToList,
+  joinByLink,
+} from '../auth/api';
 import type { Session } from '../auth/sessionStore';
 import type { ServerConfig } from './config';
+import { DEFAULT_KIND, type ListKind } from './core/listKinds';
 import { applyAction } from './core/reducer';
 import type { ActiveTrip, GroceryAction, GroceryList } from './core/types';
 import { inUserOrder, isMember } from './core/view';
@@ -25,6 +32,7 @@ import {
   userStoragePrefix,
 } from './localState';
 import { GroceryClient } from './sync/GroceryClient';
+import type { ListTemplate } from './templates';
 
 interface Options {
   server: ServerConfig;
@@ -196,15 +204,54 @@ export function useGroceryStore({ server, session, onSessionEnded }: Options) {
 
   /** Returns the new list's id, or null if the name is blank. */
   const createList = useCallback(
-    (name: string): string | null => {
+    (name: string, kind: ListKind = DEFAULT_KIND): string | null => {
       if (!name.trim()) {
         return null;
       }
       const id = createId();
-      dispatch({ type: 'createList', id, name, by: person });
+      dispatch({ type: 'createList', id, name, kind, by: person });
       return id;
     },
     [dispatch, person],
+  );
+
+  /** A new list with the template's items and staples; returns its id. */
+  const createFromTemplate = useCallback(
+    (template: ListTemplate, name = template.name): string | null => {
+      const id = createList(name, template.kind);
+      if (!id) {
+        return null;
+      }
+      if (template.items.length) {
+        dispatch({
+          type: 'addItems',
+          listId: id,
+          by: person,
+          source: 'text',
+          items: template.items.map(details => ({
+            id: createId(),
+            ...details,
+          })),
+        });
+      }
+      for (const staple of template.staples ?? []) {
+        dispatch({
+          type: 'setStaple',
+          listId: id,
+          name: staple.name,
+          quantity: staple.quantity ?? '',
+          staple: true,
+        });
+      }
+      return id;
+    },
+    [createList, dispatch, person],
+  );
+
+  const setListKind = useCallback(
+    (listId: string, kind: ListKind) =>
+      dispatch({ type: 'setListKind', listId, kind }),
+    [dispatch],
   );
 
   const renameList = useCallback(
@@ -251,6 +298,24 @@ export function useGroceryStore({ server, session, onSessionEnded }: Options) {
   const invite = useCallback(
     (listId: string, contact: string) =>
       inviteToList(server, token, listId, contact),
+    [server, token],
+  );
+
+  /** A link anyone signed in can join the list with. Needs a connection. */
+  const createLink = useCallback(
+    (listId: string) => createInviteLink(server, token, listId),
+    [server, token],
+  );
+
+  const revokeLink = useCallback(
+    (listId: string, linkId: string) =>
+      dispatch({ type: 'revokeInviteLink', listId, linkId }),
+    [dispatch],
+  );
+
+  /** Joins a list with an invite link's code; returns the list's id. */
+  const joinWithCode = useCallback(
+    (code: string) => joinByLink(server, token, code),
     [server, token],
   );
 
@@ -324,12 +389,17 @@ export function useGroceryStore({ server, session, onSessionEnded }: Options) {
     activeTrips,
     setActiveTrip,
     createList,
+    createFromTemplate,
+    setListKind,
     renameList,
     deleteList,
     leaveList,
     removeMember,
     revokeInvite,
     invite,
+    createLink,
+    revokeLink,
+    joinWithCode,
     deleteTrip,
     deleteTripItems,
     moveList,

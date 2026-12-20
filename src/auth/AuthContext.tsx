@@ -18,6 +18,7 @@ import {
 import { clearUserCache, userStoragePrefix } from '../grocery/localState';
 import {
   ApiError,
+  deleteAccount as deleteAccountOnServer,
   fetchMe,
   signOutOnServer,
   updateName,
@@ -39,6 +40,8 @@ export interface Auth {
   /** Saves a new name on the server; throws ApiError if it cannot. */
   setName: (name: string) => Promise<void>;
   signOut: () => Promise<void>;
+  /** Deletes the account on the server, then signs out; throws if it cannot. */
+  deleteAccount: () => Promise<void>;
   /** The server ended the session (expired, or signed out elsewhere). */
   sessionEnded: () => void;
   /** Debug builds: use another server (and its own session). */
@@ -148,6 +151,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await forget(server.target, session);
   }, [forget, server, session]);
 
+  const deleteAccount = useCallback(async () => {
+    if (!session) {
+      throw new ApiError(401, 'Sign in first');
+    }
+    await deleteAccountOnServer(server, session.token);
+    await forget(server.target, session);
+  }, [forget, server, session]);
+
   const sessionEnded = useCallback(() => {
     forget(server.target, session);
   }, [forget, server, session]);
@@ -165,6 +176,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       completeSignIn,
       setName,
       signOut,
+      deleteAccount,
       sessionEnded,
       switchServer,
     }),
@@ -175,6 +187,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       completeSignIn,
       setName,
       signOut,
+      deleteAccount,
       sessionEnded,
       switchServer,
     ],

@@ -3,7 +3,8 @@
  * (worker/), so keep this file free of React Native and Workers imports.
  */
 
-export type InputSource = 'text' | 'voice';
+/** How an item was added: typed, said, or from the list's staples. */
+export type InputSource = 'text' | 'voice' | 'staple';
 
 export interface Person {
   id: string;
@@ -29,6 +30,10 @@ export interface GroceryItem extends ItemDetails {
   source: InputSource;
   addedBy: Person;
   addedAt: number;
+  /** Someone said they will get it ("I'll get the wine"). */
+  claimedBy?: Person;
+  /** What it costs, for the running total (in the list's currency). */
+  price?: number;
   /**
    * Set while the item has been tapped off during a shopping trip that has
    * not been finished yet. Items with a trip are hidden from the active list.
@@ -42,6 +47,7 @@ export interface GroceryItem extends ItemDetails {
 
 export interface HistoryItem extends ItemDetails {
   id: string;
+  price?: number;
   addedBy: Person;
   addedAt: number;
   checkedOffBy: Person;
@@ -76,9 +82,44 @@ export interface Invite {
   contactHash?: string;
 }
 
+/** Someone shopping from a list right now, shown to everyone on it. */
+export interface Shopper {
+  tripId: string;
+  person: Person;
+  startedAt: number;
+}
+
+/**
+ * A link that lets anyone signed in join the list. The server keeps only a
+ * keyed hash of its code, and leaves it out of what it sends to phones.
+ */
+export interface InviteLink {
+  id: string;
+  by: Person;
+  at: number;
+  expiresAt: number;
+  codeHash?: string;
+}
+
 export interface GroceryList {
   id: string;
   name: string;
+  /** Who is shopping from the list now. */
+  shoppers?: Shopper[];
+  /** Things the list always needs, to add again with one tap. */
+  staples?: ItemDetails[];
+  /** The list's current invite link, if someone made one. */
+  inviteLinks?: InviteLink[];
+  /**
+   * What the list is for (see LIST_KINDS): only grocery lists are grouped
+   * by store section. Lists from before types have none: grocery.
+   */
+  kind?: string;
+  /**
+   * False when people on the list turned grouping by store section off.
+   * Grocery lists are grouped unless it is false.
+   */
+  grouped?: boolean;
   /** Who created the list; only they can delete it or remove members. */
   ownerId: string | null;
   /** Signed-in users who can see and change the list, owner included. */
@@ -136,8 +177,30 @@ export type ListItemAction =
       name: string;
       quantity?: string;
       note?: string;
+      /** A price, or null to remove it. */
+      price?: number | null;
     }
   | { type: 'checkOff'; listId: string; id: string; tripId: string; by: Person }
+  /** Says someone is shopping from the list now, for everyone to see. */
+  | { type: 'startTrip'; listId: string; trip: ActiveTrip; by: Person }
+  /** "I'll get it": the item is someone's to buy. */
+  | { type: 'claimItem'; listId: string; id: string; by: Person }
+  | { type: 'unclaimItem'; listId: string; id: string }
+  /** Puts an item just before another one, or last (beforeId null). */
+  | {
+      type: 'moveItemBefore';
+      listId: string;
+      id: string;
+      beforeId: string | null;
+    }
+  /** Makes a name one of the list's staples, or not. */
+  | {
+      type: 'setStaple';
+      listId: string;
+      name: string;
+      quantity?: string;
+      staple: boolean;
+    }
   | { type: 'uncheck'; listId: string; id: string; tripId: string }
   | { type: 'finishTrip'; listId: string; trip: ActiveTrip; by: Person }
   /**
@@ -161,8 +224,18 @@ export type ListItemAction =
  */
 export type GroceryAction =
   | ListItemAction
-  | { type: 'createList'; id: string; name: string; by: Person }
+  | {
+      type: 'createList';
+      id: string;
+      name: string;
+      by: Person;
+      /** One of LIST_KINDS; grocery if left out. */
+      kind?: string;
+    }
   | { type: 'renameList'; listId: string; name: string }
+  | { type: 'setListKind'; listId: string; kind: string }
+  /** Turns grouping by store section on or off, for everyone on the list. */
+  | { type: 'setListGrouping'; listId: string; grouped: boolean }
   | { type: 'deleteList'; listId: string; by: Person }
   /**
    * Puts the named lists in this order for `by` only. Lists not named keep
@@ -172,6 +245,7 @@ export type GroceryAction =
   /** The owner removes a member, or a member leaves (userId is their own). */
   | { type: 'removeMember'; listId: string; userId: string }
   | { type: 'revokeInvite'; listId: string; inviteId: string }
+  | { type: 'revokeInviteLink'; listId: string; linkId: string }
   /**
    * Moves items still to buy from one list to another, keeping who added
    * them and when. An item whose name is already waiting on the other list
@@ -186,11 +260,24 @@ export type GroceryAction =
    * Shows a person's new name on the lists. History keeps the name used at
    * the time, so the audit record is not rewritten.
    */
-  | { type: 'renamePerson'; person: Person };
+  | { type: 'renamePerson'; person: Person }
+  /** Replaces the list's invite link (there is one at a time). */
+  | { type: 'addInviteLink'; listId: string; link: InviteLink }
+  /** Someone joined with an invite link. */
+  | { type: 'addMember'; listId: string; person: Person }
+  /**
+   * A person deleted their account: they leave every list, and their name
+   * is removed everywhere, history included. Lists they owned go to the
+   * member who joined next, or are deleted if nobody else is on them.
+   */
+  | { type: 'forgetPerson'; personId: string };
 
 /** Actions only the server may make; it refuses them from phones. */
 export const SERVER_ONLY_ACTIONS = new Set<GroceryAction['type']>([
   'addInvite',
   'acceptInvite',
   'renamePerson',
+  'addInviteLink',
+  'addMember',
+  'forgetPerson',
 ]);

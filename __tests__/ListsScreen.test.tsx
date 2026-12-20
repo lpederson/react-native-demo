@@ -15,7 +15,10 @@ import type {
   HistoryRecord,
   Person,
 } from '../src/grocery/core/types';
+import { setPendingJoin } from '../src/grocery/pendingJoin';
+import { TEMPLATES } from '../src/grocery/templates';
 import ListsScreen from '../src/screens/ListsScreen';
+import { saveGroupingPreference } from '../src/storage/groupingPreference';
 
 const me: Person = { id: 'me', name: 'Luke' };
 const sam: Person = { id: 'sam', name: 'Sam' };
@@ -89,12 +92,20 @@ function makeStore(extra: Record<string, unknown> = {}) {
     activeTrips: {} as Record<string, { id: string; startedAt: number }>,
     setActiveTrip: jest.fn(),
     createList: jest.fn((): string | null => 'costco'),
+    setListKind: jest.fn(),
     renameList: jest.fn(),
     deleteList: jest.fn(),
     leaveList: jest.fn(),
     removeMember: jest.fn(),
     revokeInvite: jest.fn(),
     invite: jest.fn(async () => ({ joined: true })),
+    createFromTemplate: jest.fn((): string | null => 'party'),
+    createLink: jest.fn(async () => ({
+      url: 'https://lists.example.dev/join/AbCdEfGhIjKlMnOpQrSt_-',
+      expiresAt: 5_000_000_000_000,
+    })),
+    revokeLink: jest.fn(),
+    joinWithCode: jest.fn(async () => ({ listId: 'joined', name: 'Joined' })),
     deleteTrip: jest.fn(),
     deleteTripItems: jest.fn(),
     moveList: jest.fn(),
@@ -164,10 +175,12 @@ const button = (app: Renderer, text: string) =>
       typeof node.props.onPress === 'function' &&
       node.findAll(child => textOf(child) === text).length > 0,
   );
-const byLabel = (app: Renderer, label: string) =>
+const byLabel = (app: Renderer, label: string | RegExp) =>
   app.root.find(
     node =>
-      node.props.accessibilityLabel === label &&
+      (typeof label === 'string'
+        ? node.props.accessibilityLabel === label
+        : label.test(node.props.accessibilityLabel ?? '')) &&
       (node.props.onPress || node.props.onChangeText),
   );
 const field = (app: Renderer, label: string) =>
@@ -303,8 +316,60 @@ test('creating a list opens it', async () => {
 
   await act(() => field(app, 'New list name').props.onChangeText('Costco'));
   await press(app, 'Create');
-  expect(mockStore.createList).toHaveBeenCalledWith('Costco');
+  expect(mockStore.createList).toHaveBeenCalledWith('Costco', 'grocery');
   expect(title(app)).toBe('Costco');
+  await act(() => app.unmount());
+});
+
+/** Presses the option `label` in an open type chooser. */
+const choose = (app: Renderer, label: string) =>
+  act(() =>
+    app.root
+      .find(
+        node =>
+          node.props.accessibilityRole === 'radio' &&
+          node.findAll(child => String(textOf(child) ?? '').endsWith(label))
+            .length > 0,
+      )
+      .props.onPress(),
+  );
+
+test('a new list can be another type; grocery is the default', async () => {
+  const { app } = await render();
+  const kindButton = () => byLabel(app, /^New list type: /);
+  expect(kindButton().props.accessibilityLabel).toBe('New list type: Grocery');
+  await act(() => kindButton().props.onPress());
+  await choose(app, 'Hardware');
+  expect(kindButton().props.accessibilityLabel).toBe('New list type: Hardware');
+
+  await act(() => field(app, 'New list name').props.onChangeText('Shed'));
+  await press(app, 'Create');
+  expect(mockStore.createList).toHaveBeenCalledWith('Shed', 'hardware');
+  await act(() => app.unmount());
+});
+
+test('a list’s type can be changed in edit mode', async () => {
+  const { app } = await render();
+  await press(app, 'Edit');
+  await act(() => byLabel(app, 'Type of Costco: Grocery').props.onPress());
+  expect(hasText(app, 'Type of Costco')).toBe(true);
+  await choose(app, 'Pharmacy');
+  expect(mockStore.setListKind).toHaveBeenCalledWith('costco', 'pharmacy');
+  await act(() => app.unmount());
+});
+
+test('only grocery lists are grouped by section', async () => {
+  mockStore = makeStore({ lists: [costco({ kind: 'hardware' }), party()] });
+  const { app } = await render();
+  await press(app, 'Costco');
+  expect(hasText(app, 'DAIRY & EGGS')).toBe(false);
+  expect(hasText(app, 'milk')).toBe(true);
+  expect(
+    app.root.findAll(
+      node =>
+        node.props.placeholder === 'Add items, e.g. screws tape lightbulbs',
+    ).length,
+  ).toBeGreaterThan(0);
   await act(() => app.unmount());
 });
 
@@ -412,6 +477,13 @@ test('a list: rename it, add, rename and delete items, and go shopping', async (
   expect(mockStore.setActiveTrip).toHaveBeenCalledWith('costco', {
     id: expect.any(String),
     startedAt: expect.any(Number),
+  });
+  // Everyone on the list sees who is shopping.
+  expect(mockStore.client.dispatch).toHaveBeenLastCalledWith({
+    type: 'startTrip',
+    listId: 'costco',
+    trip: mockStore.setActiveTrip.mock.calls[0][1],
+    by: me,
   });
 
   // Shopping: eggs are in this trip's cart.
@@ -669,4 +741,164 @@ test('items are grouped by section, and can be put in another', async () => {
     section: 'Drinks',
   });
   await act(() => app.unmount());
+});
+
+describe('turning grouping off', () => {
+  const groupingSwitch = (app: Renderer) =>
+    app.root.findAll(
+      node =>
+        node.props.accessibilityLabel === 'Group by section' &&
+        node.props.onValueChange,
+    )[0];
+
+  test('a list’s switch changes it for everyone on the list', async () => {
+    const { app } = await render();
+    await press(app, 'Costco');
+    expect(groupingSwitch(app).props.value).toBe(true);
+    await act(() => groupingSwitch(app).props.onValueChange(false));
+    expect(mockStore.client.dispatch).toHaveBeenLastCalledWith({
+      type: 'setListGrouping',
+      listId: 'costco',
+      grouped: false,
+    });
+    await act(() => app.unmount());
+  });
+
+  test('a list with grouping off is a plain list', async () => {
+    mockStore = makeStore({ lists: [costco({ grouped: false }), party()] });
+    const { app } = await render();
+    await press(app, 'Costco');
+    expect(hasText(app, 'DAIRY & EGGS')).toBe(false);
+    expect(groupingSwitch(app).props.value).toBe(false);
+    await act(() => app.unmount());
+  });
+
+  test('off for the app: no list is grouped, and lists offer no switch', async () => {
+    await saveGroupingPreference(false);
+    const { app } = await render();
+    await press(app, 'Costco');
+    expect(hasText(app, 'DAIRY & EGGS')).toBe(false);
+    expect(groupingSwitch(app)).toBeUndefined();
+    await act(() => app.unmount());
+    await saveGroupingPreference(true);
+  });
+
+  test('other types of list offer no switch', async () => {
+    mockStore = makeStore({ lists: [costco({ kind: 'gifts' }), party()] });
+    const { app } = await render();
+    await press(app, 'Costco');
+    expect(groupingSwitch(app)).toBeUndefined();
+    await act(() => app.unmount());
+  });
+});
+
+describe('more ways to use the lists', () => {
+  test('the overview says who else is shopping', async () => {
+    mockStore = makeStore({
+      lists: [
+        costco({
+          shoppers: [{ tripId: 't', person: sam, startedAt: Date.now() }],
+        }),
+      ],
+    });
+    const { app } = await render();
+    expect(hasText(app, '🛒 Sam is shopping')).toBe(true);
+    await act(() => app.unmount());
+  });
+
+  test('search finds items on every list, and opens the list', async () => {
+    const { app } = await render();
+    await press(app, 'Search');
+    await act(() => field(app, 'Search all lists').props.onChangeText('MIL'));
+    expect(hasText(app, 'To buy on Costco')).toBe(true);
+    await act(() => field(app, 'Search all lists').props.onChangeText('chip'));
+    expect(hasText(app, /^Bought .* · Party$/)).toBe(true);
+    await act(() => field(app, 'Search all lists').props.onChangeText('zzz'));
+    expect(hasText(app, /^Nothing on your lists/)).toBe(true);
+    await act(() => field(app, 'Search all lists').props.onChangeText('milk'));
+    await press(app, 'milk');
+    expect(title(app)).toBe('Costco');
+    await act(() => app.unmount());
+  });
+
+  test('a list can start from a template, or a copy of a list', async () => {
+    const { app } = await render();
+    await press(app, 'Start from a template');
+    expect(hasText(app, 'COPY ONE OF YOUR LISTS')).toBe(true);
+    await act(() => byLabel(app, /^Party, \d+ items$/).props.onPress());
+    expect(mockStore.createFromTemplate).toHaveBeenCalledWith(
+      TEMPLATES.find(template => template.id === 'party'),
+    );
+    expect(title(app)).toBe('Party');
+    await act(() => app.unmount());
+  });
+
+  test('an invite link shows as a QR code until it is turned off', async () => {
+    const { app, rerender } = await render();
+    await press(app, 'Costco');
+    await press(app, 'Share');
+    await press(app, 'Make an invite link');
+    expect(mockStore.createLink).toHaveBeenCalledWith('costco');
+    const qr = () =>
+      app.root.findAll(
+        node => node.props.accessibilityLabel === 'QR code that joins Costco',
+      ).length > 0;
+    expect(qr()).toBe(true);
+    expect(
+      hasText(app, 'https://lists.example.dev/join/AbCdEfGhIjKlMnOpQrSt_-'),
+    ).toBe(true);
+
+    // The list arrives with the link: still shown, and it can be turned off.
+    const link = { id: 'k', by: me, at: 1, expiresAt: 5_000_000_000_000 };
+    mockStore = { ...mockStore, lists: [costco({ inviteLinks: [link] })] };
+    await rerender();
+    expect(qr()).toBe(true);
+    await press(app, 'Turn off link');
+    expect(mockStore.revokeLink).toHaveBeenCalledWith('costco', 'k');
+    expect(qr()).toBe(false);
+
+    // A link made elsewhere: on, but its address is not known here.
+    mockStore = {
+      ...mockStore,
+      lists: [costco({ inviteLinks: [{ ...link, by: sam }] })],
+    };
+    await rerender();
+    expect(qr()).toBe(false);
+    expect(hasText(app, /^A link made by Sam is on\./)).toBe(true);
+    expect(hasText(app, 'Make a new link')).toBe(true);
+    await act(() => app.unmount());
+  });
+
+  test('opening an invite link joins the list, then opens it', async () => {
+    setPendingJoin('AbCdEfGhIjKlMnOpQrSt_-');
+    const { app, rerender } = await render();
+    expect(mockStore.joinWithCode).toHaveBeenCalledWith(
+      'AbCdEfGhIjKlMnOpQrSt_-',
+    );
+    // Opened once the list arrives.
+    expect(title(app)).toBeNull();
+    mockStore = {
+      ...mockStore,
+      lists: [...mockStore.lists, { ...party(), id: 'joined', name: 'Joined' }],
+    };
+    await rerender();
+    expect(title(app)).toBe('Joined');
+    await act(() => app.unmount());
+  });
+
+  test('a link that does not work says why', async () => {
+    mockStore = makeStore({
+      joinWithCode: jest.fn(async () => {
+        throw new ApiError(404, 'That invite link has expired or was replaced');
+      }),
+    });
+    alert.mockClear();
+    setPendingJoin('AbCdEfGhIjKlMnOpQrSt_-');
+    const { app } = await render();
+    expect(alert).toHaveBeenCalledWith(
+      'Could not join the list',
+      'That invite link has expired or was replaced',
+    );
+    await act(() => app.unmount());
+  });
 });

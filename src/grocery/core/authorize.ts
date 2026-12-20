@@ -8,11 +8,13 @@ import { isMember } from './view';
  * else), or null to refuse it.
  *
  * - Anyone signed in can create a list; they own it.
- * - Members can change items, rename the list, invite and revoke invites,
+ * - Members can change items, rename the list, change its type or
+ *   grouping, invite and revoke invites,
  *   and move items to another list they are a member of.
  * - Only the owner can delete the list or remove other members; a member
  *   other than the owner can leave.
  * - Only the owner, or the trip's shopper, can delete from the history.
+ * - Only whoever claimed an item, or the owner, can unclaim it.
  */
 export function authorize(
   state: GroceryState,
@@ -59,7 +61,14 @@ export function authorize(
     case 'addItems':
     case 'checkOff':
     case 'finishTrip':
+    case 'startTrip':
+    case 'claimItem':
       return { ...action, by: user };
+    case 'unclaimItem': {
+      // Only whoever claimed it, or the list's owner, can let it go.
+      const item = list.items.find(i => i.id === action.id);
+      return item?.claimedBy?.id === user.id || isOwner ? action : null;
+    }
     case 'deleteTrip':
     case 'deleteTripItems': {
       // The history is the audit record: only the list's owner, or whoever
@@ -79,6 +88,11 @@ export function authorize(
     case 'renameItem':
     case 'uncheck':
     case 'renameList':
+    case 'setListKind':
+    case 'setListGrouping':
+    case 'moveItemBefore':
+    case 'setStaple':
+    case 'revokeInviteLink':
     case 'revokeInvite':
       return action;
     default:

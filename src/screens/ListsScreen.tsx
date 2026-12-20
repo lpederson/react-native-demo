@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   BackHandler,
   KeyboardAvoidingView,
   Platform,
@@ -19,6 +20,7 @@ import GroceryListView from '../grocery/components/GroceryListView';
 import HistoryView from '../grocery/components/HistoryView';
 import ListsOverview from '../grocery/components/ListsOverview';
 import NamePrompt from '../grocery/components/NamePrompt';
+import SearchView from '../grocery/components/SearchView';
 import ShareView from '../grocery/components/ShareView';
 import TripView from '../grocery/components/TripView';
 import UndoBar from '../grocery/components/UndoBar';
@@ -28,6 +30,8 @@ import { visibleHistory } from '../grocery/historyGroups';
 import { type GroceryStore, useGroceryStore } from '../grocery/useGroceryStore';
 import { useListController } from '../grocery/useListController';
 import { useNameField } from '../grocery/useNameField';
+import { setPendingJoin, usePendingJoin } from '../grocery/pendingJoin';
+import { ApiError } from '../auth/api';
 import { useColors } from '../theme';
 
 type Route =
@@ -35,6 +39,7 @@ type Route =
   | { view: 'list'; listId: string }
   | { view: 'history'; listId: string }
   | { view: 'allHistory' }
+  | { view: 'search' }
   /** fromAll: opened from every list's history, so Back goes there. */
   | { view: 'trip'; listId: string; tripId: string; fromAll?: boolean }
   | { view: 'share'; listId: string };
@@ -146,6 +151,35 @@ function SignedInLists({
     }
   }, [tripMissing, route]);
 
+  // Opened with an invite link: join, then open the list once it arrives.
+  const joinCode = usePendingJoin();
+  const [joinedListId, setJoinedListId] = useState<string | null>(null);
+  const { joinWithCode } = store;
+  useEffect(() => {
+    if (!joinCode) {
+      return;
+    }
+    setPendingJoin(null);
+    joinWithCode(joinCode)
+      .then(({ listId }) => setJoinedListId(listId))
+      .catch(error =>
+        Alert.alert(
+          'Could not join the list',
+          error instanceof ApiError
+            ? error.message
+            : 'Check your connection and open the link again.',
+        ),
+      );
+  }, [joinCode, joinWithCode]);
+  const joinedArrived =
+    joinedListId !== null && store.lists.some(list => list.id === joinedListId);
+  useEffect(() => {
+    if (joinedArrived && joinedListId) {
+      setRoute({ view: 'list', listId: joinedListId });
+      setJoinedListId(null);
+    }
+  }, [joinedArrived, joinedListId]);
+
   // The list was deleted, or the user was removed from it: go back.
   const listMissing = routeListId !== null && store.loaded && !openList;
   useEffect(() => {
@@ -162,7 +196,7 @@ function SignedInLists({
           ? { view: 'allHistory' }
           : { view: 'history', listId: route.listId },
       );
-    } else if (route.view === 'allHistory') {
+    } else if (route.view === 'allHistory' || route.view === 'search') {
       setRoute({ view: 'lists' });
     } else if (route.view === 'history' || route.view === 'share') {
       setRoute({ view: 'list', listId: route.listId });
@@ -193,6 +227,12 @@ function SignedInLists({
   let onRenameTitle: ((name: string) => void) | undefined;
   const actions: HeaderAction[] = [];
   if (route.view === 'lists') {
+    if (store.lists.length > 0 && !editing) {
+      actions.push({
+        label: 'Search',
+        onPress: () => setRoute({ view: 'search' }),
+      });
+    }
     if (allHistory.records.length > 0 && !editing) {
       actions.push({
         label: 'History',
@@ -209,6 +249,9 @@ function SignedInLists({
   } else if (route.view === 'allHistory') {
     backLabel = 'Lists';
     title = 'History';
+  } else if (route.view === 'search') {
+    backLabel = 'Lists';
+    title = 'Search';
   } else if (route.view === 'list') {
     backLabel = 'Lists';
     title = openList?.name ?? '';
@@ -248,6 +291,13 @@ function SignedInLists({
         }}
       />
     );
+  } else if (route.view === 'search') {
+    body = (
+      <SearchView
+        lists={store.lists}
+        onOpenList={listId => setRoute({ view: 'list', listId })}
+      />
+    );
   } else if (route.view === 'lists' || !openList) {
     body = (
       <ListsOverview
@@ -256,13 +306,20 @@ function SignedInLists({
         activeTrips={store.activeTrips}
         editing={editing && store.lists.length > 0}
         onOpen={listId => setRoute({ view: 'list', listId })}
-        onCreate={name => {
-          const listId = store.createList(name);
+        onCreate={(name, kind) => {
+          const listId = store.createList(name, kind);
+          if (listId) {
+            setRoute({ view: 'list', listId });
+          }
+        }}
+        onCreateFromTemplate={template => {
+          const listId = store.createFromTemplate(template);
           if (listId) {
             setRoute({ view: 'list', listId });
           }
         }}
         onRename={store.renameList}
+        onSetKind={store.setListKind}
         onDelete={store.deleteList}
         onLeave={store.leaveList}
         onMove={store.moveList}
@@ -302,6 +359,8 @@ function SignedInLists({
         onInvite={contact => store.invite(listId, contact)}
         onRemoveMember={userId => store.removeMember(listId, userId)}
         onRevokeInvite={inviteId => store.revokeInvite(listId, inviteId)}
+        onCreateLink={() => store.createLink(listId)}
+        onRevokeLink={linkId => store.revokeLink(listId, linkId)}
         onLeave={() => store.leaveList(listId)}
       />
     );
@@ -481,8 +540,25 @@ function ListDetail({
       shopping={controller.shopping}
       newItemIds={controller.newItemIds}
       sections={controller.sections}
+      grouping={controller.grouping}
       sectionOrder={controller.sectionOrder}
-      onSetSection={controller.setSection}
+      onSetSection={controller.sections ? controller.setSection : undefined}
+      onMoveBefore={controller.moveItemBefore}
+      otherShoppers={controller.otherShoppers}
+      totals={controller.totals}
+      staples={{
+        missing: controller.missingStaples.length,
+        onAdd: controller.addStaples,
+      }}
+      isStaple={controller.isStaple}
+      onSetStaple={controller.setStaple}
+      claims={{
+        myId: store.person.id,
+        isOwner: controller.list?.ownerId === store.person.id,
+        onClaim: controller.claimItem,
+        onRelease: controller.unclaimItem,
+      }}
+      addExample={controller.addExample}
       onAdd={controller.addItems}
       suggest={controller.suggest}
       onAddNames={controller.addNames}

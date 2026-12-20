@@ -4,6 +4,7 @@
  * source of truth). Who may make each change is checked by the server, not
  * here.
  */
+import { isListKind } from './listKinds';
 import { isSection } from './sections';
 import type {
   GroceryAction,
@@ -60,6 +61,28 @@ function sameExtras(a: ItemDetails, b: ItemDetails): boolean {
   return a.quantity === b.quantity && a.note === b.note;
 }
 
+/** Highest price kept; anything above is treated as a mistake. */
+const MAX_PRICE = 1_000_000;
+
+/** A price rounded to cents, or null if it is not a sensible one. */
+function cleanPrice(value: unknown): number | null {
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value < MAX_PRICE
+    ? Math.round(value * 100) / 100
+    : null;
+}
+
+/** Shoppers who never finished (a phone that died) stop showing after this. */
+export const SHOPPER_STALE_MS = 12 * 60 * 60 * 1000;
+
+/** How many staples a list keeps. */
+const MAX_STAPLES = 100;
+
+/** The name shown for someone who deleted their account. */
+export const FORMER_MEMBER = 'Former member';
+
 /**
  * Applies one action. `now` is the time to record; the server passes its own
  * clock so that audit timestamps do not depend on each phone's clock.
@@ -78,6 +101,7 @@ export function applyAction(
       const list: GroceryList = {
         id: action.id,
         name,
+        ...(isListKind(action.kind) && { kind: action.kind }),
         ownerId: action.by.id,
         members: [action.by],
         invites: [],
@@ -95,6 +119,34 @@ export function applyAction(
       return updateList(state, action.listId, list =>
         list.name === name ? list : { ...list, name },
       );
+    }
+
+    case 'setListKind':
+      if (!isListKind(action.kind)) {
+        return state;
+      }
+      return updateList(state, action.listId, list =>
+        list.kind === action.kind ? list : { ...list, kind: action.kind },
+      );
+
+    case 'setListGrouping': {
+      if (typeof action.grouped !== 'boolean') {
+        return state;
+      }
+      const { grouped } = action;
+      return updateList(state, action.listId, list => {
+        if ((list.grouped !== false) === grouped) {
+          return list;
+        }
+        const next = { ...list };
+        // On is the default, so it is stored by leaving the field out.
+        if (grouped) {
+          delete next.grouped;
+        } else {
+          next.grouped = false;
+        }
+        return next;
+      });
     }
 
     case 'deleteList':
@@ -200,6 +252,33 @@ export function applyAction(
       return { ...state, lists };
     }
 
+    case 'addInviteLink':
+      // One link at a time: a new one replaces the last.
+      return updateList(state, action.listId, list => ({
+        ...list,
+        inviteLinks: [action.link],
+      }));
+
+    case 'revokeInviteLink':
+      return updateList(state, action.listId, list => {
+        const links = (list.inviteLinks ?? []).filter(
+          link => link.id !== action.linkId,
+        );
+        return links.length === (list.inviteLinks ?? []).length
+          ? list
+          : { ...list, inviteLinks: links };
+      });
+
+    case 'addMember':
+      return updateList(state, action.listId, list =>
+        list.members.some(m => m.id === action.person.id)
+          ? list
+          : { ...list, members: [...list.members, action.person] },
+      );
+
+    case 'forgetPerson':
+      return forgetPerson(state, action.personId, now);
+
     case 'renamePerson': {
       let changed = false;
       const lists = state.lists.map(list => {
@@ -212,6 +291,11 @@ export function applyAction(
 
     case 'addItems':
     case 'deleteItem':
+    case 'startTrip':
+    case 'claimItem':
+    case 'unclaimItem':
+    case 'moveItemBefore':
+    case 'setStaple':
     case 'setItemSection':
     case 'renameItem':
     case 'checkOff':
@@ -333,8 +417,99 @@ function applyItemAction(
           return item;
         }
         const next = withExtras({ ...item, name }, action);
-        return next.name === item.name && sameExtras(next, item) ? item : next;
+        // null removes the price; a price that makes no sense is ignored.
+        if (action.price === null) {
+          delete next.price;
+        } else if (action.price !== undefined) {
+          const price = cleanPrice(action.price);
+          if (price !== null) {
+            next.price = price;
+          }
+        }
+        return next.name === item.name &&
+          sameExtras(next, item) &&
+          next.price === item.price
+          ? item
+          : next;
       });
+    }
+
+    case 'startTrip': {
+      const { trip, by } = action;
+      const shoppers = list.shoppers ?? [];
+      if (shoppers.some(shopper => shopper.tripId === trip.id)) {
+        return list;
+      }
+      return {
+        ...list,
+        shoppers: [
+          // One trip per person, and none left over from long ago.
+          ...shoppers.filter(
+            shopper =>
+              shopper.person.id !== by.id &&
+              now - shopper.startedAt < SHOPPER_STALE_MS,
+          ),
+          { tripId: trip.id, person: by, startedAt: trip.startedAt },
+        ],
+      };
+    }
+
+    case 'claimItem':
+      return updateItems(list, item =>
+        item.id !== action.id || item.checkedOff || item.claimedBy
+          ? item
+          : { ...item, claimedBy: action.by },
+      );
+
+    case 'unclaimItem':
+      return updateItems(list, item => {
+        if (item.id !== action.id || !item.claimedBy) {
+          return item;
+        }
+        const rest = { ...item };
+        delete rest.claimedBy;
+        return rest;
+      });
+
+    case 'moveItemBefore': {
+      const from = list.items.findIndex(item => item.id === action.id);
+      if (from < 0 || action.id === action.beforeId) {
+        return list;
+      }
+      const items = [...list.items];
+      const [moving] = items.splice(from, 1);
+      const to =
+        action.beforeId === null
+          ? items.length
+          : items.findIndex(item => item.id === action.beforeId);
+      if (to < 0) {
+        return list;
+      }
+      items.splice(to, 0, moving);
+      return items.every((item, i) => item === list.items[i])
+        ? list
+        : { ...list, items };
+    }
+
+    case 'setStaple': {
+      const name = cleanName(action.name);
+      if (!name) {
+        return list;
+      }
+      const key = normalizeName(name);
+      const others = (list.staples ?? []).filter(
+        staple => normalizeName(staple.name) !== key,
+      );
+      if (!action.staple) {
+        return others.length === (list.staples ?? []).length
+          ? list
+          : { ...list, staples: others };
+      }
+      if (others.length >= MAX_STAPLES) {
+        return list;
+      }
+      const staple = withExtras({ name }, { quantity: action.quantity ?? '' });
+      return { ...list, staples: [...others, staple] };
     }
 
     case 'checkOff':
@@ -362,6 +537,11 @@ function applyItemAction(
 
     case 'finishTrip': {
       const { trip } = action;
+      // The shopper is no longer shopping, whatever else happens.
+      const shoppers = list.shoppers?.filter(s => s.tripId !== trip.id);
+      if (shoppers && shoppers.length !== list.shoppers!.length) {
+        list = { ...list, shoppers };
+      }
       if (list.history.some(record => record.id === trip.id)) {
         return list;
       }
@@ -383,6 +563,7 @@ function applyItemAction(
           ...(item.quantity && { quantity: item.quantity }),
           ...(item.note && { note: item.note }),
           ...(item.section && { section: item.section }),
+          ...(item.price !== undefined && { price: item.price }),
           addedBy: item.addedBy,
           addedAt: item.addedAt,
           checkedOffBy: item.checkedOff!.by,
@@ -477,4 +658,78 @@ function updateItems(
     return next;
   });
   return changed ? { ...list, items } : list;
+}
+
+/**
+ * Removes a person who deleted their account: from every list's members,
+ * and their name from everything (history too), shown as FORMER_MEMBER.
+ * A list they owned goes to the next member, or is deleted if none is left.
+ */
+function forgetPerson(
+  state: GroceryState,
+  personId: string,
+  now: number,
+): GroceryState {
+  const former: Person = { id: personId, name: FORMER_MEMBER };
+  const swap = (who: Person) => (who.id === personId ? former : who);
+  const lists = state.lists.map(list => {
+    const touched =
+      list.ownerId === personId ||
+      JSON.stringify(list).includes(JSON.stringify(personId));
+    if (!touched) {
+      return list;
+    }
+    const members = list.members.filter(m => m.id !== personId);
+    let next: GroceryList = {
+      ...list,
+      members,
+      items: list.items.map(item => {
+        const copy: GroceryItem = { ...item, addedBy: swap(item.addedBy) };
+        if (copy.checkedOff) {
+          copy.checkedOff = {
+            ...copy.checkedOff,
+            by: swap(copy.checkedOff.by),
+          };
+        }
+        if (copy.claimedBy?.id === personId) {
+          delete copy.claimedBy;
+        }
+        return copy;
+      }),
+      history: list.history.map(record => ({
+        ...record,
+        shopper: swap(record.shopper),
+        items: record.items.map(item => ({
+          ...item,
+          addedBy: swap(item.addedBy),
+          checkedOffBy: swap(item.checkedOffBy),
+          ...(item.deleted && {
+            deleted: { ...item.deleted, by: swap(item.deleted.by) },
+          }),
+        })),
+        ...(record.deleted && {
+          deleted: { ...record.deleted, by: swap(record.deleted.by) },
+        }),
+      })),
+      invites: list.invites.map(invite => ({ ...invite, by: swap(invite.by) })),
+      ...(list.inviteLinks && {
+        inviteLinks: list.inviteLinks.map(link => ({
+          ...link,
+          by: swap(link.by),
+        })),
+      }),
+      ...(list.shoppers && {
+        shoppers: list.shoppers.filter(s => s.person.id !== personId),
+      }),
+    };
+    if (list.ownerId === personId) {
+      next = members.length
+        ? { ...next, ownerId: members[0].id }
+        : { ...next, deleted: list.deleted ?? { by: former, at: now } };
+    }
+    return next;
+  });
+  const orders = { ...state.orders };
+  delete orders[personId];
+  return { lists, orders };
 }

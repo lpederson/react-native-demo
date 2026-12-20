@@ -260,6 +260,27 @@ export class AuthDirectory extends DurableObject<Env> {
     return tokenHash;
   }
 
+  /**
+   * Deletes a user's account: their name, addresses and every session.
+   * (Their lists are handled by ListsServer.forgetUser.)
+   */
+  async deleteUser(userId: string): Promise<void> {
+    const hashes = this.sql
+      .exec<{ hash: string }>(
+        'SELECT hash FROM contacts WHERE user_id = ?',
+        userId,
+      )
+      .toArray()
+      .map(row => row.hash);
+    for (const hash of hashes) {
+      this.sql.exec('DELETE FROM codes WHERE contact_hash = ?', hash);
+      this.sql.exec('DELETE FROM limits WHERE contact_hash = ?', hash);
+    }
+    this.sql.exec('DELETE FROM sessions WHERE user_id = ?', userId);
+    this.sql.exec('DELETE FROM contacts WHERE user_id = ?', userId);
+    this.sql.exec('DELETE FROM users WHERE id = ?', userId);
+  }
+
   /** The user who signed in with this address, if anyone has. */
   async findUserByContact(contactHash: string): Promise<Person | null> {
     const row = this.sql

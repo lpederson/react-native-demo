@@ -6,8 +6,8 @@ export function isMember(list: GroceryList, userId: string): boolean {
 
 /**
  * What one user may see: the lists they are a member of that are not
- * deleted, their own list order, and no invitee address hashes. The server
- * sends each phone only this.
+ * deleted, their own list order, and no invitee address or link code
+ * hashes. The server sends each phone only this.
  */
 export function viewFor(state: GroceryState, userId: string): GroceryState {
   const lists = state.lists
@@ -15,6 +15,11 @@ export function viewFor(state: GroceryState, userId: string): GroceryState {
     .map(list => ({
       ...list,
       invites: list.invites.map(({ contactHash: _hash, ...invite }) => invite),
+      ...(list.inviteLinks && {
+        inviteLinks: list.inviteLinks.map(
+          ({ codeHash: _hash, ...link }) => link,
+        ),
+      }),
     }));
   const order = state.orders[userId];
   return { lists, orders: order ? { [userId]: order } : {} };

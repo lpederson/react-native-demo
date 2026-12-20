@@ -1,20 +1,27 @@
-import { type ComponentRef, useMemo, useRef, useState } from 'react';
+import { type ComponentRef, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from 'react-native';
 
-import type { GroceryItem, InputSource, ItemDetails } from '../core/types';
+import type {
+  GroceryItem,
+  InputSource,
+  ItemDetails,
+  Shopper,
+} from '../core/types';
 import type { Section } from '../core/sections';
 import type { AddResult, MoveTarget } from '../useListController';
 import AddItemBar from './AddItemBar';
 import { SelectCircle, SelectionBar, useSelection } from './Selection';
-import { ItemEditor, MoveSheet } from './Sheet';
+import { type EditedItem, ItemEditor, MoveSheet } from './Sheet';
+import { formatPrice } from '../labels';
 import { useColors } from '../../theme';
 
 interface Props {
@@ -26,15 +33,41 @@ interface Props {
   newItemIds: Set<string>;
   /** `toBuy` by store section, to show it that way. */
   sections?: { section: Section; items: GroceryItem[] }[] | null;
+  /** The list's "group by section" switch; left out when not offered. */
+  grouping?: { on: boolean; onChange: (on: boolean) => void } | null;
   /** Every section, in order: where items can be dragged to. */
   sectionOrder?: Section[];
   /** Puts an item in another section (dragged there, or in the editor). */
   onSetSection?: (item: GroceryItem, section: Section) => void;
   onAdd: (text: string, source: InputSource) => AddResult;
+  /** Example items for the add box, e.g. "milk eggs bread". */
+  addExample?: string;
   suggest?: (query: string) => string[];
   onAddNames?: (names: string[]) => AddResult;
   onDeleteItems: (ids: string[]) => void;
-  onEdit: (item: GroceryItem, details: ItemDetails) => void;
+  onEdit: (item: GroceryItem, details: EditedItem) => void;
+  /** Puts an item before another (or last): dragged within its section. */
+  onMoveBefore?: (item: GroceryItem, beforeId: string | null) => void;
+  /** Others shopping from the list now. */
+  otherShoppers?: Shopper[];
+  /** What the priced items cost, to show the totals. */
+  totals?: {
+    toBuy: { sum: number; count: number };
+    inMyCart: { sum: number; count: number };
+  };
+  /** The list's staples that are not on it now, and adding them. */
+  staples?: { missing: number; onAdd: () => AddResult };
+  /** Staples: which names are, and making one one or not. */
+  isStaple?: (name: string) => boolean;
+  onSetStaple?: (details: ItemDetails, staple: boolean) => void;
+  /** "I'll get it": who the user is, and claiming items. */
+  claims?: {
+    myId: string;
+    /** Owners can free up anyone's claim. */
+    isOwner: boolean;
+    onClaim: (item: GroceryItem) => void;
+    onRelease: (item: GroceryItem) => void;
+  };
   /** The user's other lists, to move selected items to. */
   otherLists?: { id: string; name: string }[];
   onMoveItems?: (ids: string[], target: MoveTarget) => void;
@@ -45,6 +78,41 @@ interface Props {
 }
 
 type SectionView = ComponentRef<typeof View>;
+/** Anything that can say where it is on screen. */
+interface Measurable {
+  measureInWindow: (
+    done: (x: number, y: number, width: number, height: number) => void,
+  ) => void;
+}
+
+/** Where a view is on screen; null if it does not answer in time. */
+function boxOf(
+  view: Measurable,
+): Promise<{ y: number; height: number } | null> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), 500);
+    view.measureInWindow((_x, y, _width, height) => {
+      clearTimeout(timer);
+      resolve({ y, height });
+    });
+  });
+}
+
+/**
+ * Where a dropped item goes among `peers` (its section, without it): the
+ * id of the first one whose middle is below the drop, or null for last.
+ */
+export function beforeIdAt(
+  peers: { id: string; y: number; height: number }[],
+  pageY: number,
+): string | null {
+  const sorted = [...peers].sort((a, b) => a.y - b.y);
+  return sorted.find(peer => peer.y + peer.height / 2 > pageY)?.id ?? null;
+}
+
+/** How near the top or bottom edge a drag scrolls the list, and how fast. */
+const EDGE = 80;
+const MAX_SCROLL_STEP = 14;
 
 /** Where on screen a section's box is, to see where an item was dropped. */
 export interface SectionBox {
@@ -84,10 +152,19 @@ export default function GroceryListView(props: Props) {
       : toBuy.find(item => item.id === editingId) ?? null;
   const [moving, setMoving] = useState(false);
 
-  // Dragging an item to another section.
-  const { onSetSection } = props;
-  const canDrag = !!onSetSection && !selecting;
+  // Dragging an item to another section, or to another place in its own.
+  const { onSetSection, onMoveBefore } = props;
+  const canDrag = (!!onSetSection || !!onMoveBefore) && !selecting;
   const [dragging, setDragging] = useState<GroceryItem | null>(null);
+  const rowViews = useRef(new Map<string, Measurable>()).current;
+  const rowRef = (id: string) => (view: Measurable | null) => {
+    if (view) {
+      rowViews.set(id, view);
+    } else {
+      rowViews.delete(id);
+    }
+  };
+  const autoScroll = useAutoScroll();
   const sectionViews = useRef(new Map<Section, SectionView>()).current;
   const sectionRef = (section: Section) => (view: SectionView | null) => {
     if (view) {
@@ -107,15 +184,56 @@ export default function GroceryListView(props: Props) {
           ),
       ),
     );
-  /** Moves the item to the section it was dropped on, if another one. */
+  /**
+   * Moves the item to the section it was dropped on, and (with
+   * onMoveBefore) to the place in it. True if it moved.
+   */
   const drop = async (item: GroceryItem, pageY: number) => {
-    const target = sectionAt(await measureSections(), pageY);
-    setDragging(null);
-    if (target && onSetSection && target !== shownIn.get(item.id)) {
-      onSetSection(item, target);
-      return true;
+    autoScroll.stop();
+    const from = shownIn.get(item.id);
+    const target = props.sections
+      ? sectionAt(await measureSections(), pageY)
+      : undefined;
+    const peers = (
+      props.sections
+        ? props.sections.find(group => group.section === target)?.items ?? []
+        : toBuy
+    ).filter(peer => peer.id !== item.id);
+    let beforeId: string | null | undefined;
+    if (onMoveBefore && target !== null) {
+      const boxes = await Promise.all(
+        peers.map(async peer => {
+          const view = rowViews.get(peer.id);
+          const box = view ? await boxOf(view) : null;
+          return box && { id: peer.id, ...box };
+        }),
+      );
+      if (boxes.every(box => box !== null)) {
+        beforeId = beforeIdAt(
+          boxes as { id: string; y: number; height: number }[],
+          pageY,
+        );
+      }
     }
-    return false;
+    setDragging(null);
+    let moved = false;
+    if (target && onSetSection && target !== from) {
+      onSetSection(item, target);
+      moved = true;
+    }
+    if (beforeId !== undefined && onMoveBefore) {
+      // Where it is now among the same items, to skip a move to there.
+      const group = props.sections
+        ? props.sections.find(g => g.section === from)?.items ?? []
+        : toBuy;
+      const index = group.findIndex(peer => peer.id === item.id);
+      const nextId = group[index + 1]?.id ?? null;
+      if (moved || beforeId !== nextId) {
+        onMoveBefore(item, beforeId);
+        moved = true;
+      }
+    }
+    return moved;
   };
   // Which section each item is shown in, to compare with the drop.
   const shownIn = useMemo(() => {
@@ -192,18 +310,30 @@ export default function GroceryListView(props: Props) {
     />
   );
 
+  const { claims } = props;
   const renderRow = (item: GroceryItem, index: number) => (
     <ItemRow
       key={item.id}
       item={item}
+      rowRef={rowRef(item.id)}
       divider={index > 0}
+      staple={props.isStaple?.(item.name) ?? false}
+      claimedByMe={!!claims && item.claimedBy?.id === claims.myId}
       drag={
         canDrag
           ? {
               active: dragging?.id === item.id,
-              onStart: () => setDragging(item),
+              scrollShift: autoScroll.shift,
+              onStart: () => {
+                autoScroll.start();
+                setDragging(item);
+              },
+              onMove: pageY => autoScroll.follow(pageY),
               onDrop: pageY => drop(item, pageY),
-              onCancel: () => setDragging(null),
+              onCancel: () => {
+                autoScroll.stop();
+                setDragging(null);
+              },
             }
           : undefined
       }
@@ -307,25 +437,63 @@ export default function GroceryListView(props: Props) {
   return (
     <View style={styles.container}>
       <ScrollView
+        {...autoScroll.scrollProps}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         scrollEnabled={!dragging}
       >
+        {(props.otherShoppers?.length ?? 0) > 0 && (
+          <ShoppersBanner shoppers={props.otherShoppers!} />
+        )}
         {!selecting && (
           <AddItemBar
             onAdd={props.onAdd}
+            example={props.addExample}
             suggest={shopping ? undefined : props.suggest}
             onAddNames={props.onAddNames}
+            staples={shopping ? undefined : props.staples}
           />
         )}
         {modeBar}
 
+        {props.grouping && !selecting && (
+          <View style={styles.groupingRow}>
+            <Text style={[styles.groupingText, { color: colors.muted }]}>
+              Group by section
+            </Text>
+            <Switch
+              accessibilityLabel="Group by section"
+              accessibilityHint="Changes it for everyone on this list"
+              value={props.grouping.on}
+              onValueChange={props.grouping.onChange}
+            />
+          </View>
+        )}
+
         {rows}
+
+        {(props.totals?.toBuy.count ?? 0) > 0 && (
+          <Text
+            style={[styles.total, { color: colors.text }]}
+            accessibilityLabel={`Total to buy: ${formatPrice(
+              props.totals!.toBuy.sum,
+            )}`}
+          >
+            Total to buy: {formatPrice(props.totals!.toBuy.sum)}
+            {props.totals!.toBuy.count < toBuy.length
+              ? ` (${props.totals!.toBuy.count} of ${toBuy.length} priced)`
+              : ''}
+          </Text>
+        )}
 
         {!shopping && !selecting && toBuy.length > 0 && (
           <Text style={[styles.note, { color: colors.muted }]}>
-            Tap an item to edit it. Long-press to select several. Drag ≡ to move
-            it to another section.
+            Tap an item to edit it. Long-press to select several.
+            {canDrag
+              ? onSetSection
+                ? ' Drag ≡ to move it.'
+                : ' Drag ≡ to reorder.'
+              : ''}
           </Text>
         )}
 
@@ -340,6 +508,9 @@ export default function GroceryListView(props: Props) {
           <>
             <Text style={[styles.sectionTitle, { color: colors.muted }]}>
               IN YOUR CART ({inMyCart.length}): TAP TO PUT BACK
+              {(props.totals?.inMyCart.count ?? 0) > 0
+                ? ` · ${formatPrice(props.totals!.inMyCart.sum)}`
+                : ''}
             </Text>
             <View style={[styles.list, { backgroundColor: colors.card }]}>
               {inMyCart.map((item, index) => (
@@ -371,6 +542,11 @@ export default function GroceryListView(props: Props) {
                       ? `${item.quantity} ${item.name}`
                       : item.name}
                   </Text>
+                  {item.price !== undefined && (
+                    <Text style={[styles.price, { color: colors.muted }]}>
+                      {formatPrice(item.price)}
+                    </Text>
+                  )}
                 </Pressable>
               ))}
             </View>
@@ -383,10 +559,35 @@ export default function GroceryListView(props: Props) {
           item={editing}
           section={shownIn.get(editing.id)}
           sections={onSetSection ? props.sectionOrder : undefined}
-          onSave={(details, section) => {
+          staple={
+            props.onSetStaple
+              ? props.isStaple?.(editing.name) ?? false
+              : undefined
+          }
+          claim={
+            claims && {
+              claimedBy: editing.claimedBy,
+              mine: editing.claimedBy?.id === claims.myId,
+              canRelease:
+                editing.claimedBy?.id === claims.myId || claims.isOwner,
+              onClaim: () => claims.onClaim(editing),
+              onRelease: () => claims.onRelease(editing),
+            }
+          }
+          onSave={(details, section, staple) => {
             props.onEdit(editing, details);
             if (section && section !== shownIn.get(editing.id)) {
               onSetSection?.(editing, section);
+            }
+            const wasStaple = props.isStaple?.(editing.name) ?? false;
+            // A renamed staple stays one under its new name.
+            if (props.onSetStaple && staple !== undefined) {
+              if (wasStaple && (!staple || details.name !== editing.name)) {
+                props.onSetStaple(editing, false);
+              }
+              if (staple && (!wasStaple || details.name !== editing.name)) {
+                props.onSetStaple(details, true);
+              }
             }
           }}
           onClose={() => setEditingId(null)}
@@ -412,7 +613,11 @@ type RowMode = 'normal' | 'shopping' | 'selected' | 'unselected';
 interface Drag {
   /** This row is the one being dragged. */
   active: boolean;
+  /** How far the list scrolled under the finger since the drag began. */
+  scrollShift: Animated.Value;
   onStart: () => void;
+  /** The finger is at pageY: scrolls the list near its edges. */
+  onMove: (pageY: number) => void;
   /** Resolves true if the item moved, so the row need not slide back. */
   onDrop: (pageY: number) => Promise<boolean>;
   onCancel: () => void;
@@ -434,7 +639,10 @@ function useDragHandle(drag: Drag | undefined) {
         // Keep the gesture: the list must not scroll it away.
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: () => dragRef.current?.onStart(),
-        onPanResponderMove: (_event, gesture) => offset.setValue(gesture.dy),
+        onPanResponderMove: (_event, gesture) => {
+          offset.setValue(gesture.dy);
+          dragRef.current?.onMove(gesture.moveY);
+        },
         onPanResponderRelease: (_event, gesture) => {
           const current = dragRef.current;
           if (!current) {
@@ -464,7 +672,10 @@ function useDragHandle(drag: Drag | undefined) {
 
 function ItemRow({
   item,
+  rowRef,
   divider,
+  staple,
+  claimedByMe,
   isNew,
   mode,
   drag,
@@ -472,7 +683,11 @@ function ItemRow({
   onLongPress,
 }: {
   item: GroceryItem;
+  rowRef: (view: Measurable | null) => void;
   divider: boolean;
+  /** One of the list's staples. */
+  staple: boolean;
+  claimedByMe: boolean;
   isNew: boolean;
   mode: RowMode;
   drag?: Drag;
@@ -490,10 +705,26 @@ function ItemRow({
     unselected: 'Selects the item',
   }[mode];
 
+  // The row follows the finger, and the list as it scrolls under it.
+  const translateY = useMemo(
+    () =>
+      drag?.active
+        ? Animated.add(handle.offset, drag.scrollShift)
+        : handle.offset,
+    [drag?.active, drag?.scrollShift, handle.offset],
+  );
+  const claim = item.claimedBy
+    ? claimedByMe
+      ? 'You’re getting it'
+      : `${item.claimedBy.name || 'Someone'} is getting it`
+    : null;
+
   return (
     <Animated.View
+      ref={rowRef}
+      testID={`row-${item.id}`}
       style={[
-        { transform: [{ translateY: handle.offset }] },
+        { transform: [{ translateY }] },
         drag?.active && [styles.lifted, { backgroundColor: colors.card }],
       ]}
     >
@@ -561,9 +792,26 @@ function ItemRow({
           ) : null}
           <Text style={[styles.meta, { color: colors.muted }]}>
             {item.source === 'voice' ? '🎤 ' : ''}
+            {staple ? '🔁 ' : ''}
             {item.addedBy.name}
           </Text>
+          {claim && (
+            <Text
+              style={[
+                styles.meta,
+                styles.claim,
+                { color: claimedByMe ? colors.accent : colors.text },
+              ]}
+            >
+              🙋 {claim}
+            </Text>
+          )}
         </View>
+        {item.price !== undefined && (
+          <Text style={[styles.price, { color: colors.muted }]}>
+            {formatPrice(item.price)}
+          </Text>
+        )}
         {drag && (
           <View
             {...handle.handlers}
@@ -581,14 +829,167 @@ function ItemRow({
   );
 }
 
+/** "Sam is shopping · started 5 min ago", for others on the list. */
+function ShoppersBanner({ shoppers }: { shoppers: Shopper[] }) {
+  const colors = useColors();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <View
+      accessibilityRole="summary"
+      style={[styles.banner, { borderColor: colors.shopping }]}
+    >
+      {shoppers.map(shopper => (
+        <Text
+          key={shopper.tripId}
+          style={[styles.bannerText, { color: colors.shopping }]}
+        >
+          🛒 {shopper.person.name || 'Someone'} is shopping ·{' '}
+          {sinceLabel(now - shopper.startedAt)}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
+/** "started just now", "started 5 min ago", "started 2 h ago". */
+export function sinceLabel(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) {
+    return 'started just now';
+  }
+  if (minutes < 60) {
+    return `started ${minutes} min ago`;
+  }
+  return `started ${Math.floor(minutes / 60)} h ago`;
+}
+
+/**
+ * Scrolls the list while a dragged row is held near its top or bottom
+ * edge. `shift` is how far it has scrolled since the drag began, which the
+ * dragged row adds to its offset to stay under the finger.
+ */
+function useAutoScroll() {
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const state = useRef({
+    y: 0,
+    startY: 0,
+    content: 0,
+    frame: null as { y: number; height: number } | null,
+    step: 0,
+    timer: null as ReturnType<typeof setInterval> | null,
+  }).current;
+  const shift = useRef(new Animated.Value(0)).current;
+
+  const stopTimer = () => {
+    if (state.timer) {
+      clearInterval(state.timer);
+      state.timer = null;
+    }
+  };
+  useEffect(() => stopTimer, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const tick = () => {
+    const frame = state.frame;
+    if (!frame || state.step === 0) {
+      stopTimer();
+      return;
+    }
+    const max = Math.max(0, state.content - frame.height);
+    const next = Math.min(max, Math.max(0, state.y + state.step));
+    if (next === state.y) {
+      return;
+    }
+    state.y = next;
+    scrollRef.current?.scrollTo({ y: next, animated: false });
+    shift.setValue(next - state.startY);
+  };
+
+  return {
+    shift,
+    scrollProps: {
+      ref: scrollRef,
+      scrollEventThrottle: 16,
+      onScroll: (event: { nativeEvent: { contentOffset: { y: number } } }) => {
+        state.y = event.nativeEvent.contentOffset.y;
+      },
+      onContentSizeChange: (_width: number, height: number) => {
+        state.content = height;
+      },
+    },
+    start: () => {
+      state.startY = state.y;
+      state.frame = null;
+      shift.setValue(0);
+      const view = scrollRef.current as unknown as Measurable | null;
+      if (view) {
+        boxOf(view).then(box => {
+          state.frame = box;
+        });
+      }
+    },
+    /** The finger is at pageY: scroll faster the nearer the edge. */
+    follow: (pageY: number) => {
+      const frame = state.frame;
+      if (!frame) {
+        return;
+      }
+      const fromTop = pageY - frame.y;
+      const fromBottom = frame.y + frame.height - pageY;
+      state.step =
+        fromTop < EDGE
+          ? -Math.ceil(((EDGE - fromTop) / EDGE) * MAX_SCROLL_STEP)
+          : fromBottom < EDGE
+          ? Math.ceil(((EDGE - fromBottom) / EDGE) * MAX_SCROLL_STEP)
+          : 0;
+      if (state.step !== 0 && !state.timer) {
+        state.timer = setInterval(tick, 16);
+      }
+    },
+    stop: () => {
+      stopTimer();
+      state.step = 0;
+      shift.setValue(0);
+    },
+  };
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  banner: {
+    marginBottom: 12,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    gap: 2,
+  },
+  bannerText: { fontSize: 15, fontWeight: '600' },
+  claim: { fontWeight: '600' },
+  price: { fontSize: 15 },
+  total: {
+    marginTop: 12,
+    fontSize: 15,
+    fontWeight: '600',
+    textAlign: 'right',
+    marginRight: 4,
+  },
   selectHint: { marginTop: 16, fontSize: 15, textAlign: 'center' },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   quantity: { fontWeight: '700' },
   nameText: { flexShrink: 1 },
   itemNote: { marginTop: 2, fontSize: 14, fontStyle: 'italic' },
   sectionList: { marginTop: 6 },
+  groupingRow: {
+    marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+  },
+  groupingText: { fontSize: 15 },
   // A dragged row must show outside its section's box.
   visible: { overflow: 'visible' },
   raised: { zIndex: 10, elevation: 10 },

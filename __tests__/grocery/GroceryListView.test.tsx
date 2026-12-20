@@ -228,6 +228,10 @@ describe('dragging items between sections', () => {
     'section-Dairy & eggs': [100, 200],
     'section-Bakery': [300, 100],
     'section-Frozen': [500, 60],
+    // Rows, for dropping within a section.
+    'row-milk': [130, 50],
+    'row-eggs': [180, 50],
+    'row-bread': [330, 50],
   };
   function render(extra: Record<string, unknown> = {}) {
     const props = {
@@ -348,6 +352,47 @@ describe('dragging items between sections', () => {
     await act(() => app.unmount());
   });
 
+  test('with onMoveBefore, a drop also puts the item in its place', async () => {
+    const onMoveBefore = jest.fn();
+    const { app, props } = render({ onMoveBefore });
+    const drop = async (id: string, y: number) => {
+      await act(() => dragOf(app, id).onStart());
+      place(app);
+      let moved = false;
+      await act(async () => {
+        moved = await dragOf(app, id).onDrop(y);
+      });
+      return moved;
+    };
+    // Above milk, in the same section.
+    expect(await drop('eggs', 140)).toBe(true);
+    expect(onMoveBefore).toHaveBeenLastCalledWith(items[1], 'milk');
+    expect(props.onSetSection).not.toHaveBeenCalled();
+    // Where it already is: nothing.
+    expect(await drop('milk', 140)).toBe(false);
+    expect(onMoveBefore).toHaveBeenCalledTimes(1);
+    // Into Bakery, after bread.
+    expect(await drop('milk', 370)).toBe(true);
+    expect(props.onSetSection).toHaveBeenCalledWith(items[0], 'Bakery');
+    expect(onMoveBefore).toHaveBeenLastCalledWith(items[0], null);
+    await act(() => app.unmount());
+  });
+
+  test('without sections, dragging reorders the whole list', async () => {
+    const onMoveBefore = jest.fn();
+    const { app } = render({
+      sections: null,
+      onSetSection: undefined,
+      onMoveBefore,
+    });
+    await act(() => dragOf(app, 'bread').onStart());
+    place(app);
+    // Below milk's middle, above eggs'.
+    await act(() => dragOf(app, 'bread').onDrop(170));
+    expect(onMoveBefore).toHaveBeenCalledWith(items[2], 'eggs');
+    await act(() => app.unmount());
+  });
+
   test('sectionAt finds the box a point is in', () => {
     const list = [
       { section: 'Produce' as const, y: 0, height: 50 },
@@ -356,5 +401,142 @@ describe('dragging items between sections', () => {
     expect(sectionAt(list, 0)).toBe('Produce');
     expect(sectionAt(list, 50)).toBe('Frozen');
     expect(sectionAt(list, 100)).toBeNull();
+  });
+});
+
+describe('sharing a list while shopping', () => {
+  const priced = [
+    { ...item('wine'), price: 12.5, claimedBy: sam },
+    { ...item('cheese'), price: 4.25 },
+    { ...item('bread'), claimedBy: { id: 'me', name: 'Me' } },
+  ];
+  const claims = () => ({
+    myId: 'me',
+    isOwner: false,
+    onClaim: jest.fn(),
+    onRelease: jest.fn(),
+  });
+
+  test('shows who else is shopping, and who is getting what', async () => {
+    const { app } = setup(false, {
+      toBuy: priced,
+      claims: claims(),
+      otherShoppers: [
+        { tripId: 't', person: sam, startedAt: Date.now() - 3 * 60_000 },
+      ],
+    });
+    expect(hasText(app, '🛒 Sam is shopping · started 3 min ago')).toBe(true);
+    expect(hasText(app, '🙋 Sam is getting it')).toBe(true);
+    expect(hasText(app, '🙋 You’re getting it')).toBe(true);
+    await act(() => app.unmount());
+  });
+
+  test('prices show on rows, with the total to buy', async () => {
+    const { app } = setup(false, {
+      toBuy: priced,
+      totals: {
+        toBuy: { sum: 16.75, count: 2 },
+        inMyCart: { sum: 0, count: 0 },
+      },
+    });
+    expect(hasText(app, '12.50')).toBe(true);
+    expect(hasText(app, 'Total to buy: 16.75 (2 of 3 priced)')).toBe(true);
+    await act(() => app.unmount());
+  });
+
+  test('the editor claims an item, or frees it up', async () => {
+    const control = claims();
+    const { app } = setup(false, { toBuy: priced, claims: control });
+    await act(() => row(app, 'cheese').props.onPress());
+    await act(() => button(app, '🙋 I’ll get it').props.onPress());
+    expect(control.onClaim).toHaveBeenCalledWith(priced[1]);
+    expect(editorOpen(app)).toBe(false);
+
+    // Someone else's: only they (or the owner) can free it up.
+    await act(() => row(app, 'wine').props.onPress());
+    expect(hasText(app, '🙋 Sam is getting it')).toBe(true);
+    expect(hasText(app, 'Free it up')).toBe(false);
+    await act(() => button(app, 'Cancel').props.onPress());
+
+    await act(() => row(app, 'bread').props.onPress());
+    await act(() => button(app, 'Let someone else get it').props.onPress());
+    expect(control.onRelease).toHaveBeenCalledWith(priced[2]);
+    await act(() => app.unmount());
+  });
+
+  test('the editor sets a price, and refuses one that is not', async () => {
+    const { app, props } = setup(false, { toBuy: priced });
+    await act(() => row(app, 'wine').props.onPress());
+    expect(field(app, 'Price').props.value).toBe('12.50');
+    await act(() => field(app, 'Price').props.onChangeText('lots'));
+    expect(hasText(app, 'Type a price like 4.50, or leave it empty.')).toBe(
+      true,
+    );
+    expect(button(app, 'Save').props.disabled).toBe(true);
+    await act(() => field(app, 'Price').props.onChangeText('$9,99'));
+    await act(() => button(app, 'Save').props.onPress());
+    expect(props.onEdit).toHaveBeenLastCalledWith(
+      priced[0],
+      expect.objectContaining({ price: 9.99 }),
+    );
+    // Emptied: removed.
+    await act(() => row(app, 'cheese').props.onPress());
+    await act(() => field(app, 'Price').props.onChangeText(''));
+    await act(() => button(app, 'Save').props.onPress());
+    expect(props.onEdit).toHaveBeenLastCalledWith(
+      priced[1],
+      expect.objectContaining({ price: null }),
+    );
+    await act(() => app.unmount());
+  });
+
+  test('staples: marked in the editor, and added back with one tap', async () => {
+    const onSetStaple = jest.fn();
+    const onAdd = jest.fn(() => ({ found: 2, alreadyOnList: [] }));
+    const { app } = setup(false, {
+      isStaple: (name: string) => name === 'milk',
+      onSetStaple,
+      staples: { missing: 2, onAdd },
+    });
+    // Only milk is marked as a staple.
+    expect(
+      app.root.findAll(
+        node =>
+          typeof node.type === 'string' &&
+          Array.isArray(node.props.children) &&
+          node.props.children.join('') === '🔁 Sam',
+      ).length,
+    ).toBe(1);
+    await act(() =>
+      app.root
+        .find(node => node.props.accessibilityLabel === 'Add 2 staples')
+        .props.onPress(),
+    );
+    expect(onAdd).toHaveBeenCalled();
+
+    await act(() => row(app, 'eggs').props.onPress());
+    const toggle = app.root.find(
+      node =>
+        node.props.accessibilityLabel === 'Staple on this list' &&
+        node.props.onValueChange,
+    );
+    expect(toggle.props.value).toBe(false);
+    await act(() => toggle.props.onValueChange(true));
+    await act(() => button(app, 'Save').props.onPress());
+    expect(onSetStaple).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'eggs' }),
+      true,
+    );
+
+    // Renaming a staple keeps it one, under the new name.
+    await act(() => row(app, 'milk').props.onPress());
+    await act(() => field(app, 'Name').props.onChangeText('oat milk'));
+    await act(() => button(app, 'Save').props.onPress());
+    expect(onSetStaple).toHaveBeenCalledWith(items[0], false);
+    expect(onSetStaple).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'oat milk' }),
+      true,
+    );
+    await act(() => app.unmount());
   });
 });

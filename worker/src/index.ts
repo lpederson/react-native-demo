@@ -1,22 +1,26 @@
 /**
- * The Lists sync server on Cloudflare.
+ * The Shoplist sync server on Cloudflare.
  *
  *   POST  /auth/start          { contact }        send a sign-in code
  *   POST  /auth/verify         { contact, code }  -> { token, user, ... }
  *   POST  /auth/sign-out                          end this session
  *   GET   /me                                     who is signed in
  *   PATCH /me                  { name }
+ *   DELETE /me                                    delete the account
  *   POST  /lists/:id/invites   { contact }        invite by email or phone
+ *   POST  /lists/:id/link                         a new invite link
+ *   POST  /join                { code }           join with an invite link
+ *   GET   /join/:code          (web page)         opens the link in the app
  *   GET   /sync                (WebSocket)        the lists, live
  *   GET   /admin/export, PUT /admin/import, POST /admin/claim { contact }
  *
- * Everything except /auth/start and /auth/verify needs
+ * Everything except /auth/start, /auth/verify and the /join page needs
  * "Authorization: Bearer <session token>"; /admin needs ADMIN_TOKEN instead.
  * The Durable Objects are reachable only through here.
  */
-import type { Invite, Person } from '../../src/grocery/core/types';
+import type { Invite, InviteLink, Person } from '../../src/grocery/core/types';
 import { type Contact, parseContact } from './contacts';
-import { keyedHash, randomCode, safeEqual } from './crypto';
+import { keyedHash, randomCode, randomToken, safeEqual } from './crypto';
 import type { SessionUser } from './directory';
 import type { Env } from './env';
 import { type ConnectionInfo, SESSION_HEADER } from './lists';
@@ -34,10 +38,7 @@ const MAX_NAME_LENGTH = 60;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '10.0.2.2']);
 
 class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
+  constructor(readonly status: number, message: string) {
     super(message);
   }
 }
@@ -76,6 +77,14 @@ function codeHash(env: Env, hashOfContact: string, code: string) {
   return keyedHash(env.PII_PEPPER, `code:${hashOfContact}:${code}`);
 }
 
+function linkCodeHash(env: Env, code: string) {
+  return keyedHash(env.PII_PEPPER, `link:${code}`);
+}
+
+/** How long an invite link works. */
+const LINK_LIFETIME = 14 * 24 * 60 * 60 * 1000;
+const LINK_CODE = /^[\w-]{16,64}$/;
+
 const phoneSignIn = (env: Env) => env.PHONE_SIGN_IN === 'true';
 
 /**
@@ -104,7 +113,7 @@ function requireContact(
 }
 
 const PHONE_SIGN_IN_OFF =
-  'Signing in with a phone number is not available yet. Use your email address.'
+  'Signing in with a phone number is not available yet. Use your email address.';
 
 /**
  * Dev mode (worker/.dev.vars) prints codes instead of sending them. It is
@@ -220,6 +229,75 @@ async function invite(request: Request, env: Env, listId: string) {
   return json({ invited: contact.hint, joined: existingUser !== null });
 }
 
+/** A new invite link for the list; the last one stops working. */
+async function createLink(
+  request: Request,
+  env: Env,
+  url: URL,
+  listId: string,
+) {
+  const session = await requireSession(request, env);
+  const code = randomToken(16);
+  const link: InviteLink = {
+    id: crypto.randomUUID(),
+    by: session.user,
+    at: Date.now(),
+    expiresAt: Date.now() + LINK_LIFETIME,
+    codeHash: await linkCodeHash(env, code),
+  };
+  if ((await lists(env).setInviteLink(session.user, listId, link)) !== 'ok') {
+    throw new HttpError(403, 'You are not a member of that list');
+  }
+  return json({ url: `${url.origin}/join/${code}`, expiresAt: link.expiresAt });
+}
+
+async function join(request: Request, env: Env) {
+  const session = await requireSession(request, env);
+  const code = (await readJson(request)).code;
+  if (typeof code !== 'string' || !LINK_CODE.test(code)) {
+    throw new HttpError(400, 'That invite link is not right');
+  }
+  const joined = await lists(env).joinByLink(
+    session.user,
+    await linkCodeHash(env, code),
+  );
+  if (!joined) {
+    throw new HttpError(404, 'That invite link has expired or was replaced');
+  }
+  return json(joined);
+}
+
+/**
+ * The page an invite link opens in a browser (or from a QR code): it hands
+ * the code to the app. It shows nothing about the list.
+ */
+function joinPage(code: string): Response {
+  const appLink = `shoplist://join/${code}`;
+  const html = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join a Shoplist list</title>
+<style>
+  body { font: 17px -apple-system, system-ui, sans-serif; margin: 0;
+    display: grid; place-items: center; min-height: 100vh; background: #f2f2f7; }
+  main { max-width: 360px; padding: 32px 24px; text-align: center; }
+  a { display: block; margin-top: 24px; padding: 14px; border-radius: 12px;
+    background: #007aff; color: #fff; text-decoration: none; font-weight: 600; }
+  p { color: #555; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #000; color: #fff; } p { color: #aaa; } }
+</style></head>
+<body><main>
+  <h1>🛒 Shoplist</h1>
+  <p>You've been invited to a shared shopping list.</p>
+  <a href="${appLink}">Open in Shoplist</a>
+  <p>Don't have the app yet? Install it, then open this link again.</p>
+</main></body></html>`;
+  return new Response(html, {
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+}
+
 async function sync(request: Request, env: Env) {
   if (request.headers.get('Upgrade') !== 'websocket') {
     throw new HttpError(426, 'Expected a WebSocket');
@@ -288,15 +366,35 @@ async function route(request: Request, env: Env): Promise<Response> {
     const raw = (await readJson(request)).name;
     const name = typeof raw === 'string' ? raw.trim().replace(/\s+/g, ' ') : '';
     if (!name || name.length > MAX_NAME_LENGTH) {
-      throw new HttpError(400, `Enter a name of up to ${MAX_NAME_LENGTH} characters`);
+      throw new HttpError(
+        400,
+        `Enter a name of up to ${MAX_NAME_LENGTH} characters`,
+      );
     }
     const person: Person = await directory(env).setName(session.user.id, name);
     await lists(env).renameUser(person);
     return json({ user: person, contactHint: session.contactHint });
   }
+  if (path === '/me' && method === 'DELETE') {
+    const session = await requireSession(request, env);
+    await lists(env).forgetUser(session.user.id);
+    await directory(env).deleteUser(session.user.id);
+    return json({ deleted: true });
+  }
   const inviteMatch = path.match(/^\/lists\/([\w-]{1,100})\/invites$/);
   if (inviteMatch && method === 'POST') {
     return invite(request, env, inviteMatch[1]);
+  }
+  const linkMatch = path.match(/^\/lists\/([\w-]{1,100})\/link$/);
+  if (linkMatch && method === 'POST') {
+    return createLink(request, env, url, linkMatch[1]);
+  }
+  if (path === '/join' && method === 'POST') {
+    return join(request, env);
+  }
+  const joinPageMatch = path.match(/^\/join\/([\w-]{16,64})$/);
+  if (joinPageMatch && method === 'GET') {
+    return joinPage(joinPageMatch[1]);
   }
   if (path === '/sync') {
     return sync(request, env);

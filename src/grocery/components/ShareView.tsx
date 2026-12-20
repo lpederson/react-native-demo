@@ -4,6 +4,7 @@ import {
   Alert,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -14,6 +15,7 @@ import { ApiError } from '../../auth/api';
 import { PHONE_SIGN_IN } from '../config';
 import { useColors } from '../../theme';
 import type { GroceryList } from '../core/types';
+import QrCode from './QrCode';
 
 const INVITE_TEXT = PHONE_SIGN_IN
   ? {
@@ -37,6 +39,9 @@ interface Props {
   onInvite: (contact: string) => Promise<{ joined: boolean }>;
   onRemoveMember: (userId: string) => void;
   onRevokeInvite: (inviteId: string) => void;
+  /** Makes a new invite link (replacing the last); rejects with an ApiError. */
+  onCreateLink?: () => Promise<{ url: string; expiresAt: number }>;
+  onRevokeLink?: (linkId: string) => void;
   onLeave: () => void;
 }
 
@@ -51,6 +56,8 @@ export default function ShareView({
   onInvite,
   onRemoveMember,
   onRevokeInvite,
+  onCreateLink,
+  onRevokeLink,
   onLeave,
 }: Props) {
   const colors = useColors();
@@ -61,6 +68,50 @@ export default function ShareView({
     error: boolean;
   } | null>(null);
   const isOwner = list.ownerId === userId;
+
+  // The server keeps only a hash of a link's code, so its address can be
+  // shown only on the phone that just made it.
+  const [created, setCreated] = useState<{
+    url: string;
+    expiresAt: number;
+    /** The list has shown this link: once it goes, it was turned off. */
+    seen?: boolean;
+  } | null>(null);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const link = list.inviteLinks?.find(
+    candidate => candidate.expiresAt > Date.now(),
+  );
+  // Shown until the server's copy of the list says it was replaced or
+  // turned off (it may not have arrived yet just after making it).
+  const matches = !!created && link?.expiresAt === created.expiresAt;
+  if (matches && created && !created.seen) {
+    created.seen = true;
+  }
+  const shownUrl =
+    created && (matches || (!link && !created.seen)) ? created.url : null;
+
+  const makeLink = async () => {
+    if (!onCreateLink || linkBusy) {
+      return;
+    }
+    setLinkBusy(true);
+    setLinkError(null);
+    try {
+      setCreated(await onCreateLink());
+    } catch (error) {
+      setLinkError(
+        error instanceof ApiError ? error.message : 'Could not make a link.',
+      );
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const shareLink = (url: string) =>
+    Share.share({
+      message: `Join my list "${list.name}" on Shoplist: ${url}`,
+    }).catch(() => {});
 
   const sendInvite = async () => {
     if (!contact.trim() || busy) {
@@ -172,6 +223,97 @@ export default function ShareView({
               </View>
             ))}
           </View>
+        </>
+      )}
+
+      {onCreateLink && (
+        <>
+          <Text style={[styles.sectionTitle, { color: colors.muted }]}>
+            INVITE LINK
+          </Text>
+          {shownUrl ? (
+            <View style={[styles.linkCard, { backgroundColor: colors.card }]}>
+              <QrCode
+                value={shownUrl}
+                label={`QR code that joins ${list.name}`}
+              />
+              <Text selectable style={[styles.linkUrl, { color: colors.text }]}>
+                {shownUrl}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => shareLink(shownUrl)}
+                style={[styles.linkButton, { backgroundColor: colors.accent }]}
+              >
+                <Text style={[styles.inviteText, { color: colors.accentText }]}>
+                  Share link
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              disabled={linkBusy || !connected}
+              onPress={makeLink}
+              style={[
+                styles.secondaryButton,
+                { borderColor: colors.accent },
+                (linkBusy || !connected) && styles.disabled,
+              ]}
+            >
+              {linkBusy ? (
+                <ActivityIndicator color={colors.accent} />
+              ) : (
+                <Text style={[styles.leaveText, { color: colors.accent }]}>
+                  {link ? 'Make a new link' : 'Make an invite link'}
+                </Text>
+              )}
+            </Pressable>
+          )}
+          <Text
+            accessibilityLiveRegion="polite"
+            style={[
+              styles.footnote,
+              { color: linkError ? colors.danger : colors.muted },
+            ]}
+          >
+            {linkError ??
+              (link
+                ? `${
+                    shownUrl
+                      ? 'Scan the code, or send the link.'
+                      : `A link made by ${
+                          link.by.name || 'someone'
+                        } is on. For its address, make a new one (the old one stops working).`
+                  } Anyone with it can join until ${new Date(
+                    link.expiresAt,
+                  ).toLocaleDateString()}, once they sign in.`
+                : connected
+                ? 'Anyone with the link can join the list for 14 days, once they sign in.'
+                : 'Making a link needs a connection.')}
+          </Text>
+          {link && onRevokeLink && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() =>
+                confirm(
+                  'Turn off the invite link?',
+                  'Nobody else can join with it. People who already joined stay.',
+                  'Turn off',
+                  () => {
+                    onRevokeLink(link.id);
+                    setCreated(null);
+                  },
+                )
+              }
+              hitSlop={6}
+              style={styles.turnOff}
+            >
+              <Text style={[styles.action, { color: colors.danger }]}>
+                Turn off link
+              </Text>
+            </Pressable>
+          )}
         </>
       )}
 
@@ -298,4 +440,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   leaveText: { fontSize: 16, fontWeight: '600' },
+  linkCard: { borderRadius: 10, padding: 16, gap: 12 },
+  linkUrl: { fontSize: 13, textAlign: 'center' },
+  linkButton: {
+    padding: 12,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  secondaryButton: {
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    alignItems: 'center',
+  },
+  turnOff: { marginTop: 8, marginLeft: 4 },
 });

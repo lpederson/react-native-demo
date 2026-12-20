@@ -155,6 +155,69 @@ test('signing out forgets the session on this phone', async () => {
   await ReactTestRenderer.act(async () => app.unmount());
 });
 
+test('deleting the account asks first, then signs out', async () => {
+  const requests = fakeServer('Luke');
+  await saveSession('local', {
+    token: 'secret',
+    user: { id: 'u1', name: 'Luke' },
+    contactHint: 'l•••@example.com',
+  });
+  const app = await renderApp();
+  await pressText(app, 'Profile');
+
+  // Cancelled: nothing happens.
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  await pressText(app, 'Delete account');
+  expect(alert.mock.calls[0][0]).toBe('Delete your account?');
+  expect(requests.some(r => r.method === 'DELETE')).toBe(false);
+
+  alert.mockImplementation((_title, _body, buttons) =>
+    buttons?.find(button => button.text === 'Delete account')?.onPress?.(),
+  );
+  await pressText(app, 'Delete account');
+  alert.mockRestore();
+  expect(requests.map(r => `${r.method} ${r.url}`)).toContain(
+    'DELETE http://localhost:8787/me',
+  );
+  expect(keychain.size).toBe(0);
+  expect(
+    app.root.findAll(node =>
+      String(node.props.children).startsWith('Not signed in'),
+    ).length,
+  ).toBeGreaterThan(0);
+  await ReactTestRenderer.act(async () => app.unmount());
+});
+
+test('if the server cannot delete the account, it says so and stays signed in', async () => {
+  fakeServer('Luke');
+  await saveSession('local', {
+    token: 'secret',
+    user: { id: 'u1', name: 'Luke' },
+    contactHint: 'l•••@example.com',
+  });
+  const app = await renderApp();
+  await pressText(app, 'Profile');
+  const ok = globalThis.fetch as jest.Mock;
+  globalThis.fetch = jest.fn(async (url: string, init: RequestInit = {}) =>
+    init.method === 'DELETE'
+      ? { ok: false, status: 500, json: async () => ({ error: 'Try later' }) }
+      : ok(url, init),
+  ) as unknown as typeof fetch;
+  const alert = jest
+    .spyOn(Alert, 'alert')
+    .mockImplementation((_title, _body, buttons) =>
+      buttons?.find(button => button.text === 'Delete account')?.onPress?.(),
+    );
+  await pressText(app, 'Delete account');
+  expect(alert).toHaveBeenLastCalledWith(
+    'Could not delete your account',
+    'Try later',
+  );
+  alert.mockRestore();
+  expect(keychain.size).toBe(1);
+  await ReactTestRenderer.act(async () => app.unmount());
+});
+
 test('debug builds can switch the lists to the live server', async () => {
   const app = await renderApp();
   await pressText(app, 'Profile');
@@ -167,4 +230,29 @@ test('debug builds can switch the lists to the live server', async () => {
   await pressText(app, 'Local (this computer)');
   expect(currentServer().target).toBe('local');
   await ReactTestRenderer.act(async () => app.unmount());
+});
+
+test('grouping by section can be turned off for the app, and stays off', async () => {
+  const groupingSwitch = (app: ReactTestRenderer.ReactTestRenderer) =>
+    app.root.find(
+      node =>
+        node.props.accessibilityLabel === 'Group grocery lists by section' &&
+        node.props.onValueChange,
+    );
+  const app = await renderApp();
+  await pressText(app, 'Profile');
+  expect(groupingSwitch(app).props.value).toBe(true);
+  await ReactTestRenderer.act(async () =>
+    groupingSwitch(app).props.onValueChange(false),
+  );
+  expect(groupingSwitch(app).props.value).toBe(false);
+  await ReactTestRenderer.act(async () => app.unmount());
+
+  const relaunched = await renderApp();
+  await pressText(relaunched, 'Profile');
+  expect(groupingSwitch(relaunched).props.value).toBe(false);
+  await ReactTestRenderer.act(async () =>
+    groupingSwitch(relaunched).props.onValueChange(true),
+  );
+  await ReactTestRenderer.act(async () => relaunched.unmount());
 });

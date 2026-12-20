@@ -1,3 +1,4 @@
+import { kindOf } from '../../src/grocery/core/listKinds';
 import { migrateAction, migrateState } from '../../src/grocery/core/migrate';
 import { applyAction } from '../../src/grocery/core/reducer';
 import { visibleHistory } from '../../src/grocery/historyGroups';
@@ -549,4 +550,72 @@ describe('item sections', () => {
     expect(applyAction(start, put('milk', 'Spaceships'), 1)).toBe(start);
     expect(applyAction(start, put('milk', 'Drinks'), 1)).toBe(start);
   });
+});
+
+describe('list types', () => {
+  test('a list keeps its type; unknown types are not stored', () => {
+    const state = run([
+      { type: 'createList', id: 'A', name: 'Shed', by: alex, kind: 'hardware' },
+      { type: 'createList', id: 'B', name: 'Food', by: alex },
+      { type: 'createList', id: 'C', name: 'Odd', by: alex, kind: 'rockets' },
+    ]);
+    expect(state.lists[0].kind).toBe('hardware');
+    expect(state.lists[1]).not.toHaveProperty('kind');
+    expect(state.lists[2]).not.toHaveProperty('kind');
+    expect(state.lists.map(kindOf)).toEqual(['hardware', 'grocery', 'grocery']);
+  });
+
+  test('can be changed, but only to a known type', () => {
+    const start = run([
+      { type: 'createList', id: 'A', name: 'Shed', by: alex },
+    ]);
+    const changed = applyAction(
+      start,
+      { type: 'setListKind', listId: 'A', kind: 'gifts' },
+      1,
+    );
+    expect(changed.lists[0].kind).toBe('gifts');
+    expect(
+      applyAction(
+        changed,
+        { type: 'setListKind', listId: 'A', kind: 'gifts' },
+        1,
+      ),
+    ).toBe(changed);
+    expect(
+      applyAction(start, { type: 'setListKind', listId: 'A', kind: 'x' }, 1),
+    ).toBe(start);
+  });
+
+  test('a type from a newer version reads as other', () => {
+    expect(kindOf({ kind: 'boats' })).toBe('other');
+    expect(kindOf({})).toBe('grocery');
+  });
+});
+
+test('grouping can be turned off for a list, and back on', () => {
+  const start = run([{ type: 'createList', id: 'A', name: 'Food', by: alex }]);
+  const set = (grouped: boolean): GroceryAction => ({
+    type: 'setListGrouping',
+    listId: 'A',
+    grouped,
+  });
+  const off = applyAction(start, set(false), 1);
+  expect(off.lists[0].grouped).toBe(false);
+  const on = applyAction(off, set(true), 1);
+  expect(on.lists[0]).not.toHaveProperty('grouped');
+  // No change, or a value that is not true or false, leaves it alone.
+  expect(applyAction(start, set(true), 1)).toBe(start);
+  expect(applyAction(off, set(false), 1)).toBe(off);
+  expect(
+    applyAction(
+      start,
+      {
+        type: 'setListGrouping',
+        listId: 'A',
+        grouped: 'no' as unknown as boolean,
+      },
+      1,
+    ),
+  ).toBe(start);
 });

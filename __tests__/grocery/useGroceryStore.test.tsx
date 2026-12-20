@@ -99,9 +99,41 @@ test('changes are made as the signed-in user, in their own cache', async () => {
   await ReactTestRenderer.act(async () => renderer.unmount());
 
   expect(await pendingActions('local:u1:')).toEqual([
-    { type: 'createList', id: listId, name: 'Costco', by: luke },
+    {
+      type: 'createList',
+      id: listId,
+      name: 'Costco',
+      kind: 'grocery',
+      by: luke,
+    },
   ]);
   expect(await pendingActions('live:u1:')).toEqual([]);
+});
+
+test('a template makes a list with its items and staples', async () => {
+  const renderer = await open();
+  let listId: string | null = null;
+  await ReactTestRenderer.act(async () => {
+    listId = store.createFromTemplate({
+      id: 't',
+      name: 'Camping',
+      icon: '🏕️',
+      kind: 'other',
+      items: [{ name: 'tent' }, { name: 'matches', quantity: '2' }],
+      staples: [{ name: 'water' }],
+    });
+  });
+  await settle();
+  expect(store.lists.find(l => l.id === listId)).toMatchObject({
+    name: 'Camping',
+    kind: 'other',
+    items: [{ name: 'tent' }, { name: 'matches', quantity: '2' }],
+    staples: [{ name: 'water' }],
+  });
+  await ReactTestRenderer.act(async () => renderer.unmount());
+  expect(
+    (await pendingActions('local:u1:')).map((a: { type: string }) => a.type),
+  ).toEqual(['createList', 'addItems', 'setStaple']);
 });
 
 test('each server has its own cache for the same user', async () => {

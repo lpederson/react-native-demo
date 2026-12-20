@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AccessibilityInfo, Vibration } from 'react-native';
 
-import { normalizeName } from './core/reducer';
+import { kindInfo, kindOf } from './core/listKinds';
+import { normalizeName, SHOPPER_STALE_MS } from './core/reducer';
 import type {
   GroceryAction,
   GroceryItem,
   InputSource,
   ItemDetails,
+  Shopper,
 } from './core/types';
 import { createId } from './ids';
+import { useGroupBySection } from '../storage/groupingPreference';
 import { parseItems } from './parseInput';
 import {
   groupBySection,
@@ -36,6 +39,7 @@ export function useListController(store: GroceryStore, listId: string) {
   const list = store.lists.find(candidate => candidate.id === listId) ?? null;
   const activeTrip = store.activeTrips[listId] ?? null;
   const items = list?.items;
+  const kind = kindOf(list ?? {});
 
   /** Adds the items, except names the list already has (said in result). */
   const addDetails = useCallback(
@@ -107,9 +111,9 @@ export function useListController(store: GroceryStore, listId: string) {
     [defer, listId],
   );
 
-  /** Changes an item's name, quantity and note. */
+  /** Changes an item's name, quantity, note and price (null removes it). */
   const editItem = useCallback(
-    (item: GroceryItem, details: ItemDetails) =>
+    (item: GroceryItem, details: ItemDetails & { price?: number | null }) =>
       dispatch({
         type: 'renameItem',
         listId,
@@ -117,8 +121,66 @@ export function useListController(store: GroceryStore, listId: string) {
         name: details.name,
         quantity: details.quantity ?? '',
         note: details.note ?? '',
+        ...(details.price !== undefined && { price: details.price }),
       }),
     [dispatch, listId],
+  );
+
+  /** "I'll get it": the item is the user's to buy, for everyone to see. */
+  const claimItem = useCallback(
+    (item: GroceryItem) =>
+      dispatch({ type: 'claimItem', listId, id: item.id, by: person }),
+    [dispatch, listId, person],
+  );
+
+  const unclaimItem = useCallback(
+    (item: GroceryItem) =>
+      dispatch({ type: 'unclaimItem', listId, id: item.id }),
+    [dispatch, listId],
+  );
+
+  /** Puts an item just before another (or last, with null). */
+  const moveItemBefore = useCallback(
+    (item: GroceryItem, beforeId: string | null) =>
+      dispatch({ type: 'moveItemBefore', listId, id: item.id, beforeId }),
+    [dispatch, listId],
+  );
+
+  // Staples: what the list always needs, added again with one tap.
+  const staples = list?.staples;
+  const stapleKeys = useMemo(
+    () => new Set((staples ?? []).map(staple => normalizeName(staple.name))),
+    [staples],
+  );
+  const isStaple = useCallback(
+    (name: string) => stapleKeys.has(normalizeName(name)),
+    [stapleKeys],
+  );
+  const setStaple = useCallback(
+    (details: ItemDetails, staple: boolean) =>
+      dispatch({
+        type: 'setStaple',
+        listId,
+        name: details.name,
+        quantity: details.quantity ?? '',
+        staple,
+      }),
+    [dispatch, listId],
+  );
+  /** Staples not waiting on the list now. */
+  const missingStaples = useMemo(() => {
+    const waiting = new Set(
+      (items ?? [])
+        .filter(item => !item.checkedOff)
+        .map(item => normalizeName(item.name)),
+    );
+    return (staples ?? []).filter(
+      staple => !waiting.has(normalizeName(staple.name)),
+    );
+  }, [items, staples]);
+  const addStaples = useCallback(
+    () => addDetails(missingStaples, 'staple'),
+    [addDetails, missingStaples],
   );
 
   /** Changes just the name. */
@@ -159,10 +221,12 @@ export function useListController(store: GroceryStore, listId: string) {
     [defer, listId, person, store.lists],
   );
 
-  const startShopping = useCallback(
-    () => setActiveTrip(listId, { id: createId(), startedAt: Date.now() }),
-    [listId, setActiveTrip],
-  );
+  /** Starts shopping mode, and tells everyone on the list. */
+  const startShopping = useCallback(() => {
+    const trip = { id: createId(), startedAt: Date.now() };
+    setActiveTrip(listId, trip);
+    dispatch({ type: 'startTrip', listId, trip, by: person });
+  }, [dispatch, listId, person, setActiveTrip]);
 
   /** Ends shopping mode and records what was checked off in the history. */
   const finishShopping = useCallback(() => {
@@ -223,6 +287,22 @@ export function useListController(store: GroceryStore, listId: string) {
     return { toBuy, inMyCart, inOtherCarts };
   }, [items, activeTrip]);
 
+  // Running totals of the items that have a price.
+  const totals = useMemo(
+    () => ({
+      toBuy: totalOf(groups.toBuy),
+      inMyCart: totalOf(groups.inMyCart),
+    }),
+    [groups],
+  );
+
+  // Others shopping from this list now (not the user, and not long ago).
+  const shoppers = list?.shoppers;
+  const otherShoppers = useMemo(
+    () => activeShoppers(shoppers, person.id, Date.now()),
+    [shoppers, person.id],
+  );
+
   // Items someone else added since this trip started. (addedAt is the
   // server's clock and startedAt this phone's; they are close enough.)
   const personId = person.id;
@@ -254,9 +334,19 @@ export function useListController(store: GroceryStore, listId: string) {
     () => sectionOrder(history ?? [], learned),
     [history, learned],
   );
+  // Only grocery lists are sorted into store sections, and only when this
+  // phone and the list both have it on.
+  const groupingAllowed = useGroupBySection() && kind === 'grocery';
+  const grouped = groupingAllowed && list?.grouped !== false;
   const sections = useMemo(
-    () => groupBySection(groups.toBuy, order, learned),
-    [groups.toBuy, order, learned],
+    () => (grouped ? groupBySection(groups.toBuy, order, learned) : null),
+    [grouped, groups.toBuy, order, learned],
+  );
+
+  /** Turns grouping on or off for this list, for everyone on it. */
+  const setGrouped = useCallback(
+    (on: boolean) => dispatch({ type: 'setListGrouping', listId, grouped: on }),
+    [dispatch, listId],
   );
 
   /** Puts an item in a section, for everyone on the list. */
@@ -266,8 +356,11 @@ export function useListController(store: GroceryStore, listId: string) {
     [dispatch, listId],
   );
 
-  // Things bought before, on any list, to offer while adding.
-  const counts = useMemo(() => purchaseCounts(store.lists), [store.lists]);
+  // Things bought before, on lists of the same type, to offer while adding.
+  const counts = useMemo(
+    () => purchaseCounts(store.lists.filter(other => kindOf(other) === kind)),
+    [store.lists, kind],
+  );
   const suggest = useCallback(
     (query: string) => suggestItems(counts, list, query),
     [counts, list],
@@ -287,10 +380,31 @@ export function useListController(store: GroceryStore, listId: string) {
     list,
     ...groups,
     shopping: activeTrip !== null,
+    /** Others shopping from the list now. */
+    otherShoppers,
+    /** What the priced items cost; count is how many have a price. */
+    totals,
+    /** Staples not on the list now, to add with one tap. */
+    missingStaples,
+    addStaples,
+    isStaple,
+    setStaple,
+    claimItem,
+    unclaimItem,
+    moveItemBefore,
     /** Waiting items others added during this trip, to point them out. */
     newItemIds,
-    /** Items to buy by store section. */
+    /** What the list is for. */
+    kind,
+    /** An example for the add box, to suit the type. */
+    addExample: kindInfo(kind).example,
+    /** Items to buy by store section; null when the list is not grouped. */
     sections,
+    /**
+     * The list's grouping switch: offered on grocery lists while grouping
+     * is on for the app. Null otherwise.
+     */
+    grouping: groupingAllowed ? { on: grouped, onChange: setGrouped } : null,
     /** Every section, in this list's order: where items can be dropped. */
     sectionOrder: order,
     setSection,
@@ -333,4 +447,29 @@ function useNewItemAlerts(newItems: GroceryItem[], tripId: string | null) {
       `${arrived[0].addedBy.name || 'Someone'} added ${names}`,
     );
   }, [newItems, tripId]);
+}
+
+/** The sum of the items' prices, and how many have one. */
+export function totalOf(items: GroceryItem[]): { sum: number; count: number } {
+  let cents = 0;
+  let count = 0;
+  for (const item of items) {
+    if (item.price !== undefined) {
+      cents += Math.round(item.price * 100);
+      count++;
+    }
+  }
+  return { sum: cents / 100, count };
+}
+
+/** Who else is shopping from a list now, ignoring entries left from long ago. */
+export function activeShoppers(
+  shoppers: Shopper[] | undefined,
+  myId: string,
+  now: number,
+): Shopper[] {
+  return (shoppers ?? []).filter(
+    shopper =>
+      shopper.person.id !== myId && now - shopper.startedAt < SHOPPER_STALE_MS,
+  );
 }

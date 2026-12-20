@@ -5,6 +5,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   useColorScheme,
@@ -18,6 +19,10 @@ import {
   SERVERS,
   type ServerTarget,
 } from '../grocery/config';
+import {
+  saveGroupingPreference,
+  useGroupBySection,
+} from '../storage/groupingPreference';
 import {
   applyThemePreference,
   loadThemePreference,
@@ -43,6 +48,7 @@ export default function ProfileScreen({ onBack }: { onBack: () => void }) {
   const auth = useAuth();
   const savedName = auth.session?.user.name ?? '';
   const [preference, setPreference] = useState<ThemePreference | null>(null);
+  const groupBySection = useGroupBySection();
   const [name, setName] = useState(savedName);
   const [nameNote, setNameNote] = useState<{
     text: string;
@@ -91,6 +97,31 @@ export default function ProfileScreen({ onBack }: { onBack: () => void }) {
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Sign out', style: 'destructive', onPress: auth.signOut },
+      ],
+    );
+
+  const [deleting, setDeleting] = useState(false);
+  const deleteAccount = () => {
+    setDeleting(true);
+    auth
+      .deleteAccount()
+      .catch((error: Error) =>
+        Alert.alert('Could not delete your account', error.message),
+      )
+      .finally(() => setDeleting(false));
+  };
+
+  const confirmDelete = () =>
+    Alert.alert(
+      'Delete your account?',
+      'You leave every list you share, and lists only you are in are deleted. Items you added stay on shared lists as “Former member”. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete account',
+          style: 'destructive',
+          onPress: deleteAccount,
+        },
       ],
     );
 
@@ -187,6 +218,23 @@ export default function ProfileScreen({ onBack }: { onBack: () => void }) {
                 </Text>
               </Pressable>
             </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: deleting }}
+              disabled={deleting}
+              onPress={confirmDelete}
+              style={({ pressed }) => [
+                styles.group,
+                styles.row,
+                styles.deleteRow,
+                { backgroundColor: colors.card },
+                (pressed || deleting) && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.rowText, { color: colors.danger }]}>
+                {deleting ? 'Deleting account…' : 'Delete account'}
+              </Text>
+            </Pressable>
           </>
         ) : (
           <Text style={[styles.footnote, { color: colors.muted }]}>
@@ -210,6 +258,31 @@ export default function ProfileScreen({ onBack }: { onBack: () => void }) {
                 scheme ?? 'light'
               } mode right now.`
             : 'Always used, whatever your phone is set to.'}
+        </Text>
+
+        <Text style={[styles.sectionTitle, { color: colors.muted }]}>
+          LISTS
+        </Text>
+        <View
+          style={[styles.group, styles.row, { backgroundColor: colors.card }]}
+        >
+          <Text style={[styles.rowText, { color: colors.text }]}>
+            Group grocery lists by section
+          </Text>
+          <Switch
+            accessibilityLabel="Group grocery lists by section"
+            value={groupBySection}
+            onValueChange={value =>
+              saveGroupingPreference(value).catch(error =>
+                console.warn('Could not save the grouping setting', error),
+              )
+            }
+          />
+        </View>
+        <Text style={[styles.footnote, { color: colors.muted }]}>
+          {groupBySection
+            ? 'Items are sorted into produce, dairy and so on. Each grocery list can also turn it off for itself.'
+            : 'Off on this phone for every list, whatever each list is set to.'}
         </Text>
 
         {CAN_SWITCH_SERVER && (
@@ -312,6 +385,7 @@ const styles = StyleSheet.create({
   rowText: { flex: 1, fontSize: 17 },
   rowValue: { fontSize: 17 },
   accountGroup: { marginTop: 16 },
+  deleteRow: { marginTop: 12 },
   check: { fontSize: 18, fontWeight: '700' },
   footnote: { marginTop: 8, marginHorizontal: 4, fontSize: 13 },
 });

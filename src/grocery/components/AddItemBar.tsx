@@ -37,12 +37,18 @@ export default function AddItemBar({
   onAdd,
   suggest,
   onAddNames,
+  staples,
+  example = 'milk eggs bread',
 }: {
   onAdd: (text: string, source: InputSource) => AddResult;
+  /** Example items for the placeholder. */
+  example?: string;
   /** Past items matching what is being typed (all of them when empty). */
   suggest?: (query: string) => string[];
   /** Adds items by their exact names. */
   onAddNames?: (names: string[]) => AddResult;
+  /** The list's staples not on it now, and adding them all. */
+  staples?: { missing: number; onAdd: () => AddResult };
 }) {
   const colors = useColors();
   const [text, setText] = useState('');
@@ -125,6 +131,8 @@ export default function AddItemBar({
     suggest && onAddNames && !speech.listening && (query || !text)
       ? suggest(query)
       : [];
+  const showStaples =
+    !!staples && staples.missing > 0 && !text && !speech.listening;
   const addSuggestion = (name: string) => {
     report(onAddNames!([name]));
     setText(text.slice(0, text.length - query.length));
@@ -143,7 +151,7 @@ export default function AddItemBar({
             }
           }}
           placeholder={
-            speech.listening ? 'Listening…' : 'Add items, e.g. milk eggs bread'
+            speech.listening ? 'Listening…' : `Add items, e.g. ${example}`
           }
           placeholderTextColor={colors.muted}
           returnKeyType="done"
@@ -202,14 +210,32 @@ export default function AddItemBar({
           {notice}
         </Text>
       )}
-      {suggestions.length > 0 && (
+      {(suggestions.length > 0 || showStaples) && (
         <ScrollView
           horizontal
           keyboardShouldPersistTaps="handled"
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.chips}
         >
-          {!text && (
+          {showStaples && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Add ${staples!.missing} staple${
+                staples!.missing === 1 ? '' : 's'
+              }`}
+              onPress={() => report(staples!.onAdd())}
+              style={({ pressed }) => [
+                styles.chip,
+                { backgroundColor: colors.accent, borderColor: colors.accent },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.chipText, { color: colors.accentText }]}>
+                🔁 Staples ({staples!.missing})
+              </Text>
+            </Pressable>
+          )}
+          {!text && suggestions.length > 0 && (
             <Text style={[styles.chipsLabel, { color: colors.muted }]}>
               Buy again:
             </Text>

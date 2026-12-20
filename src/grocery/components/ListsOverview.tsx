@@ -10,9 +10,19 @@ import {
 } from 'react-native';
 
 import { useColors } from '../../theme';
+import {
+  DEFAULT_KIND,
+  kindInfo,
+  kindOf,
+  LIST_KINDS,
+  type ListKind,
+} from '../core/listKinds';
 import type { GroceryList } from '../core/types';
 import type { ActiveTrips } from '../localState';
 import { useNameField } from '../useNameField';
+import { activeShoppers } from '../useListController';
+import { type ListTemplate, TEMPLATES, templateFromList } from '../templates';
+import { ChoiceSheet, TemplateSheet } from './Sheet';
 
 interface Props {
   /** The signed-in user, to tell their own lists from shared ones. */
@@ -22,8 +32,11 @@ interface Props {
   /** Edit mode: rename, delete and reorder instead of opening lists. */
   editing: boolean;
   onOpen: (listId: string) => void;
-  onCreate: (name: string) => void;
+  onCreate: (name: string, kind: ListKind) => void;
+  /** Creates a list from a template (or a copy of a list). */
+  onCreateFromTemplate?: (template: ListTemplate) => void;
   onRename: (listId: string, name: string) => void;
+  onSetKind: (listId: string, kind: ListKind) => void;
   /** Owner only. */
   onDelete: (listId: string) => void;
   /** Members who are not the owner. */
@@ -34,6 +47,25 @@ interface Props {
 
 function toBuyCount(list: GroceryList): number {
   return list.items.filter(item => !item.checkedOff).length;
+}
+
+/** "Sam is shopping", "Sam and Alex are shopping", or null. */
+export function shoppingLabel(
+  list: GroceryList,
+  userId: string,
+  now: number,
+): string | null {
+  const names = activeShoppers(list.shoppers, userId, now).map(
+    shopper => shopper.person.name || 'Someone',
+  );
+  if (names.length === 0) {
+    return null;
+  }
+  return names.length === 1
+    ? `${names[0]} is shopping`
+    : `${names.slice(0, -1).join(', ')} and ${
+        names[names.length - 1]
+      } are shopping`;
 }
 
 /** "Shared with Sam and Alex", or null for a list only the user is on. */
@@ -54,11 +86,18 @@ export default function ListsOverview(props: Props) {
   const colors = useColors();
   const { lists, editing } = props;
   const [newName, setNewName] = useState('');
+  const [newKind, setNewKind] = useState<ListKind>(DEFAULT_KIND);
+  // Which type is being chosen: for the new list, or for a list in Edit.
+  const [templates, setTemplates] = useState(false);
+  const [choosing, setChoosing] = useState<
+    { for: 'new' } | { for: 'list'; list: GroceryList } | null
+  >(null);
 
   const create = () => {
     if (newName.trim()) {
-      props.onCreate(newName);
+      props.onCreate(newName, newKind);
       setNewName('');
+      setNewKind(DEFAULT_KIND);
     }
   };
 
@@ -115,6 +154,7 @@ export default function ListsOverview(props: Props) {
                   isLast={index === lists.length - 1}
                   style={divider}
                   onRename={name => props.onRename(list.id, name)}
+                  onChooseKind={() => setChoosing({ for: 'list', list })}
                   onMove={direction => props.onMove(list.id, direction)}
                   isOwner={list.ownerId === props.userId}
                   onDelete={() => confirmDelete(list)}
@@ -124,6 +164,7 @@ export default function ListsOverview(props: Props) {
             }
             const count = toBuyCount(list);
             const shared = sharing(list, props.userId);
+            const others = shoppingLabel(list, props.userId, Date.now());
             return (
               <Pressable
                 key={list.id}
@@ -135,6 +176,12 @@ export default function ListsOverview(props: Props) {
                   pressed && styles.pressed,
                 ]}
               >
+                <Text
+                  accessibilityLabel={kindInfo(kindOf(list)).label}
+                  style={styles.icon}
+                >
+                  {kindInfo(kindOf(list)).icon}
+                </Text>
                 <View style={styles.rowText}>
                   <Text style={[styles.name, { color: colors.text }]}>
                     {list.name}
@@ -143,6 +190,14 @@ export default function ListsOverview(props: Props) {
                     {count === 0 ? 'Nothing to buy' : `${count} to buy`}
                     {props.activeTrips[list.id] ? ' · You are shopping' : ''}
                   </Text>
+                  {others && (
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.meta, { color: colors.shopping }]}
+                    >
+                      🛒 {others}
+                    </Text>
+                  )}
                   {shared && (
                     <Text
                       numberOfLines={1}
@@ -172,36 +227,88 @@ export default function ListsOverview(props: Props) {
           </Pressable>
         )
       ) : (
-        <View style={styles.newRow}>
-          <TextInput
-            accessibilityLabel="New list name"
-            value={newName}
-            onChangeText={setNewName}
-            placeholder="New list, e.g. Hardware store"
-            placeholderTextColor={colors.muted}
-            autoCapitalize="sentences"
-            returnKeyType="done"
-            onSubmitEditing={create}
-            style={[
-              styles.input,
-              { color: colors.text, backgroundColor: colors.card },
-            ]}
-          />
+        <>
           <Pressable
             accessibilityRole="button"
-            disabled={!newName.trim()}
-            onPress={create}
-            style={[
-              styles.createButton,
-              { backgroundColor: colors.accent },
-              !newName.trim() && styles.disabled,
-            ]}
+            accessibilityLabel={`New list type: ${kindInfo(newKind).label}`}
+            accessibilityHint="Chooses what the new list is for"
+            onPress={() => setChoosing({ for: 'new' })}
+            style={[styles.kindButton, { backgroundColor: colors.card }]}
           >
-            <Text style={[styles.createText, { color: colors.accentText }]}>
-              Create
+            <Text style={[styles.kindText, { color: colors.text }]}>
+              {kindInfo(newKind).icon} {kindInfo(newKind).label}
             </Text>
+            <Text style={[styles.kindText, { color: colors.muted }]}>▾</Text>
           </Pressable>
-        </View>
+          <View style={styles.newRow}>
+            <TextInput
+              accessibilityLabel="New list name"
+              value={newName}
+              onChangeText={setNewName}
+              placeholder="New list, e.g. Hardware store"
+              placeholderTextColor={colors.muted}
+              autoCapitalize="sentences"
+              returnKeyType="done"
+              onSubmitEditing={create}
+              style={[
+                styles.input,
+                { color: colors.text, backgroundColor: colors.card },
+              ]}
+            />
+            <Pressable
+              accessibilityRole="button"
+              disabled={!newName.trim()}
+              onPress={create}
+              style={[
+                styles.createButton,
+                { backgroundColor: colors.accent },
+                !newName.trim() && styles.disabled,
+              ]}
+            >
+              <Text style={[styles.createText, { color: colors.accentText }]}>
+                Create
+              </Text>
+            </Pressable>
+          </View>
+          {props.onCreateFromTemplate && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setTemplates(true)}
+              style={[styles.secondaryButton, { borderColor: colors.accent }]}
+            >
+              <Text style={[styles.secondaryText, { color: colors.accent }]}>
+                Start from a template
+              </Text>
+            </Pressable>
+          )}
+        </>
+      )}
+      {templates && props.onCreateFromTemplate && (
+        <TemplateSheet
+          templates={TEMPLATES}
+          copies={lists
+            .filter(list => list.items.some(item => !item.checkedOff))
+            .map(templateFromList)}
+          onChoose={props.onCreateFromTemplate}
+          onClose={() => setTemplates(false)}
+        />
+      )}
+      {choosing && (
+        <ChoiceSheet
+          title={
+            choosing.for === 'new'
+              ? 'New list type'
+              : `Type of ${choosing.list.name}`
+          }
+          options={LIST_KINDS}
+          selected={choosing.for === 'new' ? newKind : kindOf(choosing.list)}
+          onChoose={kind =>
+            choosing.for === 'new'
+              ? setNewKind(kind)
+              : props.onSetKind(choosing.list.id, kind)
+          }
+          onClose={() => setChoosing(null)}
+        />
       )}
     </ScrollView>
   );
@@ -214,11 +321,13 @@ function EditRow({
   style,
   isOwner,
   onRename,
+  onChooseKind,
   onMove,
   onDelete,
   onLeave,
 }: {
   list: GroceryList;
+  onChooseKind: () => void;
   isFirst: boolean;
   isLast: boolean;
   style: object | false;
@@ -250,6 +359,17 @@ function EditRow({
     <View style={[styles.row, style]}>
       {arrow(-1, isFirst)}
       {arrow(1, isLast)}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Type of ${list.name}: ${
+          kindInfo(kindOf(list)).label
+        }`}
+        accessibilityHint="Changes what the list is for"
+        onPress={onChooseKind}
+        hitSlop={6}
+      >
+        <Text style={styles.icon}>{kindInfo(kindOf(list)).icon}</Text>
+      </Pressable>
       <TextInput
         accessibilityLabel={`Name of ${list.name}`}
         value={name.text}
@@ -303,7 +423,18 @@ const styles = StyleSheet.create({
   arrowText: { fontSize: 20, fontWeight: '600' },
   delete: { fontSize: 15, fontWeight: '600' },
   disabled: { opacity: 0.3 },
-  newRow: { flexDirection: 'row', gap: 8, marginTop: 16 },
+  newRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
+  icon: { fontSize: 22 },
+  kindButton: {
+    marginTop: 16,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 10,
+  },
+  kindText: { fontSize: 17 },
   input: {
     flex: 1,
     paddingHorizontal: 14,
