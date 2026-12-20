@@ -19,6 +19,7 @@ import { joinCodeFrom, setPendingJoin } from './src/grocery/pendingJoin';
 import ProfileScreen from './src/screens/ProfileScreen';
 import WelcomeScreen from './src/screens/WelcomeScreen';
 import { loadGroupingPreference } from './src/storage/groupingPreference';
+import { loadVoicePreference } from './src/storage/voicePreference';
 import { checkAndMarkFirstLaunch } from './src/storage/launchState';
 import {
   applyThemePreference,
@@ -44,6 +45,8 @@ function App() {
       .catch(error => console.warn('Could not read sync server setting', error))
       .then(loadGroupingPreference)
       .catch(error => console.warn('Could not read grouping setting', error))
+      .then(loadVoicePreference)
+      .catch(error => console.warn('Could not read voice setting', error))
       .then(checkAndMarkFirstLaunch)
       .then(isFirstLaunch => setScreen(isFirstLaunch ? 'welcome' : 'lists'))
       .catch(error => {

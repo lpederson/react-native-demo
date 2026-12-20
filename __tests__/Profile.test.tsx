@@ -256,3 +256,35 @@ test('grouping by section can be turned off for the app, and stays off', async (
   );
   await ReactTestRenderer.act(async () => relaunched.unmount());
 });
+
+test('the pause before voice input adds items can be chosen, and is kept', async () => {
+  const app = await renderApp();
+  await pressText(app, 'Profile');
+  const checked = (label: string) =>
+    app.root.find(
+      node =>
+        node.props.accessibilityRole === 'radio' &&
+        node.findAll(child => child.props.children === label).length > 0,
+    ).props.accessibilityState.checked;
+  expect(checked('Only when you tap stop')).toBe(true);
+  await pressText(app, 'After 2 seconds of quiet');
+  expect(checked('After 2 seconds of quiet')).toBe(true);
+  expect(await createAsyncStorage(STORAGE_NAME).getItem('voiceAddDelay')).toBe(
+    '2000',
+  );
+  await ReactTestRenderer.act(async () => app.unmount());
+
+  const relaunched = await renderApp();
+  await pressText(relaunched, 'Profile');
+  expect(
+    relaunched.root.find(
+      node =>
+        node.props.accessibilityRole === 'radio' &&
+        node.findAll(
+          child => child.props.children === 'After 2 seconds of quiet',
+        ).length > 0,
+    ).props.accessibilityState.checked,
+  ).toBe(true);
+  await pressText(relaunched, 'Only when you tap stop');
+  await ReactTestRenderer.act(async () => relaunched.unmount());
+});

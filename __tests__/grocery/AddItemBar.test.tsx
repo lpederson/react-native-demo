@@ -9,6 +9,12 @@ import ReactTestRenderer from 'react-test-renderer';
 
 import AddItemBar, { NOTICE_MS } from '../../src/grocery/components/AddItemBar';
 import { IDLE_LIMIT_MS } from '../../src/grocery/useSpeechInput';
+import {
+  saveVoicePreference,
+  voiceDelayFrom,
+  voiceDelayOptions,
+  voiceDelayToString,
+} from '../../src/storage/voicePreference';
 
 const voice = Voice as unknown as {
   start: jest.Mock;
@@ -460,4 +466,111 @@ test('suggestions: buy again when empty, matches while typing', async () => {
     app.root.findAll(node => /^Add /.test(node.props.accessibilityLabel ?? '')),
   ).toHaveLength(0);
   await act(() => app.unmount());
+});
+
+describe('waiting longer before adding (Profile setting)', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.replaceProperty(Platform, 'OS', 'android');
+    jest
+      .spyOn(PermissionsAndroid, 'request')
+      .mockResolvedValue(PermissionsAndroid.RESULTS.GRANTED);
+  });
+  afterEach(async () => {
+    await saveVoicePreference(0);
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  test('phrases are joined, and added once it has been quiet that long', async () => {
+    await saveVoicePreference(2000);
+    const { app, onAdd, input, mic } = await setup();
+    await act(() => mic().props.onPress());
+    await act(() => voice.onSpeechPartialResults({ value: ['milk'] }));
+    await act(() => voice.onSpeechResults({ value: ['milk'] }));
+    // Android's pause ended the session: not added yet, still listening.
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(voice.start).toHaveBeenCalledTimes(2);
+
+    await act(() => jest.advanceTimersByTime(1500));
+    await act(() => voice.onSpeechPartialResults({ value: ['eggs'] }));
+    expect(input().props.value).toBe('milk, eggs');
+    await act(() => voice.onSpeechResults({ value: ['eggs'] }));
+    // The wait starts again from "eggs".
+    await act(() => jest.advanceTimersByTime(1999));
+    expect(onAdd).not.toHaveBeenCalled();
+    await act(() => jest.advanceTimersByTime(1));
+    expect(onAdd).toHaveBeenCalledWith('milk, eggs', 'voice');
+    expect(input().props.value).toBe('');
+    expect(mic().props.accessibilityLabel).toBe('Stop listening');
+    await act(() => app.unmount());
+  });
+
+  test('a session still going is ended first (as on iPhone)', async () => {
+    await saveVoicePreference(1000);
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    const { app, onAdd, mic } = await setup();
+    await act(() => mic().props.onPress());
+    await act(() => voice.onSpeechResults({ value: ['bread'] }));
+    await act(() => jest.advanceTimersByTime(1000));
+    expect(voice.stop).toHaveBeenCalled();
+    expect(onAdd).not.toHaveBeenCalled();
+    await act(() => voice.onSpeechEnd());
+    expect(onAdd).toHaveBeenCalledWith('bread', 'voice');
+    // And listening goes on.
+    expect(voice.start).toHaveBeenCalledTimes(2);
+    expect(mic().props.accessibilityLabel).toBe('Stop listening');
+    await act(() => app.unmount());
+  });
+
+  test('"only when you tap stop" adds everything at the end', async () => {
+    await saveVoicePreference(null);
+    const { app, onAdd, mic } = await setup();
+    await act(() => mic().props.onPress());
+    for (const phrase of ['tea', 'coffee']) {
+      await act(() => voice.onSpeechPartialResults({ value: [phrase] }));
+      await act(() => voice.onSpeechResults({ value: [phrase] }));
+    }
+    await act(() => jest.advanceTimersByTime(30_000));
+    expect(onAdd).not.toHaveBeenCalled();
+    // Stopped between sessions: added at once.
+    await act(() => mic().props.onPress());
+    expect(onAdd).toHaveBeenCalledWith('tea, coffee', 'voice');
+    await act(() => app.unmount());
+  });
+
+  test('cancelling drops what was waiting', async () => {
+    await saveVoicePreference(null);
+    const { app, onAdd, input, mic } = await setup();
+    await act(() => mic().props.onPress());
+    await act(() => voice.onSpeechPartialResults({ value: ['jam'] }));
+    await act(() => voice.onSpeechResults({ value: ['jam'] }));
+    // Adding by hand cancels: the box's text is added once, as typed.
+    await act(() => input().props.onSubmitEditing());
+    await act(() => mic().props.onPress());
+    await act(() => mic().props.onPress());
+    expect(onAdd).toHaveBeenCalledTimes(1);
+    await act(() => app.unmount());
+  });
+
+  test('the choice is read back, and odd saved values fall back', () => {
+    expect(voiceDelayFrom('stop')).toBeNull();
+    expect(voiceDelayFrom('3000')).toBe(3000);
+    expect(voiceDelayFrom('lots')).toBe(0);
+    expect(voiceDelayFrom(null)).toBe(0);
+    expect(voiceDelayToString(null)).toBe('stop');
+    expect(voiceDelayOptions().map(o => o.label)).toEqual([
+      'As soon as you pause',
+      'After 1 second of quiet',
+      'After 2 seconds of quiet',
+      'After 3 seconds of quiet',
+      'After 5 seconds of quiet',
+      'Only when you tap stop',
+    ]);
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    expect(voiceDelayOptions().at(-1)).toEqual({
+      value: '0',
+      label: 'Only when you tap stop',
+    });
+  });
 });

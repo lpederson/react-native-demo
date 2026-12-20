@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Alert,
   BackHandler,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -29,6 +30,13 @@ import {
   saveThemePreference,
   type ThemePreference,
 } from '../storage/themePreference';
+import {
+  saveVoicePreference,
+  useVoiceAddDelay,
+  voiceDelayFrom,
+  voiceDelayOptions,
+  voiceDelayToString,
+} from '../storage/voicePreference';
 import { useColors } from '../theme';
 
 const SERVER_OPTIONS: { value: ServerTarget; label: string }[] = [
@@ -49,6 +57,7 @@ export default function ProfileScreen({ onBack }: { onBack: () => void }) {
   const savedName = auth.session?.user.name ?? '';
   const [preference, setPreference] = useState<ThemePreference | null>(null);
   const groupBySection = useGroupBySection();
+  const voiceDelay = useVoiceAddDelay();
   const [name, setName] = useState(savedName);
   const [nameNote, setNameNote] = useState<{
     text: string;
@@ -283,6 +292,28 @@ export default function ProfileScreen({ onBack }: { onBack: () => void }) {
           {groupBySection
             ? 'Items are sorted into produce, dairy and so on. Each grocery list can also turn it off for itself.'
             : 'Off on this phone for every list, whatever each list is set to.'}
+        </Text>
+
+        <Text style={[styles.sectionTitle, { color: colors.muted }]}>
+          VOICE INPUT · ADD WHAT YOU SAID
+        </Text>
+        <ChoiceGroup
+          options={voiceDelayOptions()}
+          selected={voiceDelayToString(voiceDelay)}
+          onChoose={value =>
+            saveVoicePreference(voiceDelayFrom(value)).catch(error =>
+              console.warn('Could not save the voice setting', error),
+            )
+          }
+        />
+        <Text style={[styles.footnote, { color: colors.muted }]}>
+          {voiceDelay === 0
+            ? Platform.OS === 'android'
+              ? 'Each pause adds what you said. Wait longer if items get added before you finish.'
+              : 'The mic keeps listening, and adds everything when you tap stop.'
+            : voiceDelay === null
+            ? 'The mic keeps listening, and adds everything when you tap stop.'
+            : 'The mic keeps listening, and adds what you said once you have been quiet that long.'}
         </Text>
 
         {CAN_SWITCH_SERVER && (

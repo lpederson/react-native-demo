@@ -13,6 +13,7 @@ import { transcriptToDraft } from '../parseInput';
 import { wordBeingTyped } from '../suggestions';
 import type { AddResult } from '../useListController';
 import { useSpeechInput } from '../useSpeechInput';
+import { useVoiceAddDelay } from '../../storage/voicePreference';
 import { useColors } from '../../theme';
 
 /** How long the "already on the list" notice stays. */
@@ -101,6 +102,8 @@ export default function AddItemBar({
       textBeforeSpeech.current = '';
       clear();
     },
+    // How long a pause before it is added: set in Profile.
+    useVoiceAddDelay(),
   );
 
   const toggleMic = () => {
