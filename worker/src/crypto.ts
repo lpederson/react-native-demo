@@ -27,7 +27,10 @@ const hmacKeys = new Map<string, Promise<CryptoKey>>();
  * it can be looked up, but it cannot be reversed or guessed without the
  * secret pepper.
  */
-export async function keyedHash(pepper: string, value: string): Promise<string> {
+export async function keyedHash(
+  pepper: string,
+  value: string,
+): Promise<string> {
   let key = hmacKeys.get(pepper);
   if (!key) {
     key = crypto.subtle.importKey(
@@ -39,7 +42,9 @@ export async function keyedHash(pepper: string, value: string): Promise<string> 
     );
     hmacKeys.set(pepper, key);
   }
-  return toHex(await crypto.subtle.sign('HMAC', await key, encoder.encode(value)));
+  return toHex(
+    await crypto.subtle.sign('HMAC', await key, encoder.encode(value)),
+  );
 }
 
 /** Plain SHA-256, for session tokens that are already random. */
@@ -87,7 +92,10 @@ function aesKey(base64Key: string): Promise<CryptoKey> {
 }
 
 /** AES-256-GCM; the result is "iv.ciphertext", both base64url. */
-export async function encrypt(base64Key: string, plain: string): Promise<string> {
+export async function encrypt(
+  base64Key: string,
+  plain: string,
+): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const cipher = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
@@ -97,7 +105,10 @@ export async function encrypt(base64Key: string, plain: string): Promise<string>
   return `${toBase64Url(iv)}.${toBase64Url(new Uint8Array(cipher))}`;
 }
 
-export async function decrypt(base64Key: string, sealed: string): Promise<string> {
+export async function decrypt(
+  base64Key: string,
+  sealed: string,
+): Promise<string> {
   const [iv, cipher] = sealed
     .split('.')
     .map(part => fromBase64(part.replace(/-/g, '+').replace(/_/g, '/')));

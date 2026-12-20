@@ -21,7 +21,9 @@ export default function WelcomeScreen({
     <View
       style={[styles.container, isDarkMode ? styles.darkBg : styles.lightBg]}
     >
-      <Text style={[styles.title, isDarkMode && styles.lightText]}>Lists</Text>
+      <Text style={[styles.title, isDarkMode && styles.lightText]}>
+        Shoplist
+      </Text>
       <Text style={styles.subtitle}>
         Shopping lists you share with the people you shop with
       </Text>

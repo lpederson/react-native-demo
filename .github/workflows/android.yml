@@ -84,15 +84,15 @@ jobs:
       - name: Name the APK
         run: |
           mkdir dist
-          cp android/app/build/outputs/apk/release/app-release.apk "dist/lists-$VERSION_NAME.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/shoplist-$VERSION_NAME.apk"
 
       - name: Publish release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          apk="dist/lists-$VERSION_NAME.apk"
-          notes="Install: open this page on an Android phone and tap **lists-$VERSION_NAME.apk**."
+          apk="dist/shoplist-$VERSION_NAME.apk"
+          notes="Install: open this page on an Android phone and tap **shoplist-$VERSION_NAME.apk**."
           if [ "$SIGNING_KEY" = debug ]; then
             notes="$notes"$'\n\n'"Signed with the debug key: fine for testing, not for Google Play."
           fi

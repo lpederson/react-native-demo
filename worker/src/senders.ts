@@ -23,7 +23,7 @@ export async function sendEmailCode(
     body: JSON.stringify({
       from: env.EMAIL_FROM,
       to: [to],
-      subject: `${code} is your Lists sign-in code`,
+      subject: `${code} is your Shoplist sign-in code`,
       text: `Your sign-in code is ${code}. It expires in 10 minutes.\n\nIf you did not ask for it, ignore this email.`,
     }),
   });
@@ -45,7 +45,9 @@ function twilio(env: Env) {
       {
         method: 'POST',
         headers: {
-          Authorization: `Basic ${btoa(`${TWILIO_ACCOUNT_SID}:${TWILIO_AUTH_TOKEN}`)}`,
+          Authorization: `Basic ${btoa(
+            `${TWILIO_ACCOUNT_SID}:${TWILIO_AUTH_TOKEN}`,
+          )}`,
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: new URLSearchParams(form),
@@ -62,7 +64,11 @@ export async function startPhoneVerification(
     Channel: 'sms',
   });
   if (!response.ok) {
-    console.error('Twilio start failed', response.status, await response.text());
+    console.error(
+      'Twilio start failed',
+      response.status,
+      await response.text(),
+    );
     throw new SendError('Could not send the text message');
   }
 }
@@ -80,7 +86,11 @@ export async function checkPhoneVerification(
     return false; // expired or already used
   }
   if (!response.ok) {
-    console.error('Twilio check failed', response.status, await response.text());
+    console.error(
+      'Twilio check failed',
+      response.status,
+      await response.text(),
+    );
     throw new SendError('Could not check the code');
   }
   const result = (await response.json()) as { status?: string };

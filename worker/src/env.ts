@@ -13,7 +13,7 @@ export interface Env {
   ADMIN_TOKEN: string;
 
   RESEND_API_KEY?: string;
-  /** Sender for code emails, e.g. "Lists <signin@yourdomain.com>". */
+  /** Sender for code emails, e.g. "Shoplist <signin@yourdomain.com>". */
   EMAIL_FROM?: string;
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;

@@ -17,8 +17,8 @@
   "vars": {
     // Sender for sign-in emails. Resend's test sender for now: it only
     // delivers to the email address of the Resend account. Once a domain is
-    // verified in Resend, use an address on it, e.g. "Lists <signin@yourdomain.com>".
-    "EMAIL_FROM": "Lists <onboarding@resend.dev>",
+    // verified in Resend, use an address on it, e.g. "Shoplist <signin@yourdomain.com>".
+    "EMAIL_FROM": "Shoplist <onboarding@resend.dev>",
     // Phone sign-in and invites (Twilio). Off until the Twilio account and
     // its secrets are set up; then set it to "true".
     "PHONE_SIGN_IN": "false"
