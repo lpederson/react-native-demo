@@ -250,3 +250,15 @@ describe('moving items', () => {
     expect(authorize(state, stranger, move('S'))).toBeNull();
   });
 });
+
+test('members can put items in a section; others cannot', () => {
+  const state = setup();
+  const put: GroceryAction = {
+    type: 'setItemSection',
+    listId: 'L',
+    id: 'milk',
+    section: 'Drinks',
+  };
+  expect(authorize(state, member, put)).toEqual(put);
+  expect(authorize(state, stranger, put)).toBeNull();
+});

@@ -481,6 +481,8 @@ function ListDetail({
       shopping={controller.shopping}
       newItemIds={controller.newItemIds}
       sections={controller.sections}
+      sectionOrder={controller.sectionOrder}
+      onSetSection={controller.setSection}
       onAdd={controller.addItems}
       suggest={controller.suggest}
       onAddNames={controller.addNames}

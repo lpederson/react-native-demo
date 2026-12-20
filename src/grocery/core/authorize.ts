@@ -75,6 +75,7 @@ export function authorize(
       return to && !to.deleted && isMember(to, user.id) ? action : null;
     }
     case 'deleteItem':
+    case 'setItemSection':
     case 'renameItem':
     case 'uncheck':
     case 'renameList':

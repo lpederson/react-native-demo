@@ -1,8 +1,16 @@
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { type ComponentRef, useMemo, useRef, useState } from 'react';
+import {
+  Animated,
+  PanResponder,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 import type { GroceryItem, InputSource, ItemDetails } from '../core/types';
-import type { Section } from '../sections';
+import type { Section } from '../core/sections';
 import type { AddResult, MoveTarget } from '../useListController';
 import AddItemBar from './AddItemBar';
 import { SelectCircle, SelectionBar, useSelection } from './Selection';
@@ -16,8 +24,12 @@ interface Props {
   shopping: boolean;
   /** Items others added during this trip; shown with a "New" badge. */
   newItemIds: Set<string>;
-  /** While shopping, `toBuy` by store section, to show it that way. */
+  /** `toBuy` by store section, to show it that way. */
   sections?: { section: Section; items: GroceryItem[] }[] | null;
+  /** Every section, in order: where items can be dragged to. */
+  sectionOrder?: Section[];
+  /** Puts an item in another section (dragged there, or in the editor). */
+  onSetSection?: (item: GroceryItem, section: Section) => void;
   onAdd: (text: string, source: InputSource) => AddResult;
   suggest?: (query: string) => string[];
   onAddNames?: (names: string[]) => AddResult;
@@ -32,11 +44,29 @@ interface Props {
   onUncheck: (item: GroceryItem) => void;
 }
 
+type SectionView = ComponentRef<typeof View>;
+
+/** Where on screen a section's box is, to see where an item was dropped. */
+export interface SectionBox {
+  section: Section;
+  y: number;
+  height: number;
+}
+
+/** The section whose box `pageY` is in, if any. */
+export function sectionAt(boxes: SectionBox[], pageY: number): Section | null {
+  return (
+    boxes.find(box => pageY >= box.y && pageY < box.y + box.height)?.section ??
+    null
+  );
+}
+
 /**
- * One list. Outside shopping mode, tap an item to edit it (name, quantity,
- * note), or long-press to select items to delete or move together. In
- * shopping mode, items are grouped by store section; tap one once it is in
- * the cart.
+ * One list, its items grouped by store section. Drag an item by its handle
+ * (≡) into another section to move it there for everyone. Outside shopping
+ * mode, tap an item to edit it (name, quantity, note, section), or
+ * long-press to select items to delete or move together. In shopping mode,
+ * tap one once it is in the cart.
  */
 export default function GroceryListView(props: Props) {
   const colors = useColors();
@@ -53,6 +83,50 @@ export default function GroceryListView(props: Props) {
       ? null
       : toBuy.find(item => item.id === editingId) ?? null;
   const [moving, setMoving] = useState(false);
+
+  // Dragging an item to another section.
+  const { onSetSection } = props;
+  const canDrag = !!onSetSection && !selecting;
+  const [dragging, setDragging] = useState<GroceryItem | null>(null);
+  const sectionViews = useRef(new Map<Section, SectionView>()).current;
+  const sectionRef = (section: Section) => (view: SectionView | null) => {
+    if (view) {
+      sectionViews.set(section, view);
+    } else {
+      sectionViews.delete(section);
+    }
+  };
+  const measureSections = () =>
+    Promise.all(
+      [...sectionViews].map(
+        ([section, view]) =>
+          new Promise<SectionBox>(resolve =>
+            view.measureInWindow((_x, y, _width, height) =>
+              resolve({ section, y, height }),
+            ),
+          ),
+      ),
+    );
+  /** Moves the item to the section it was dropped on, if another one. */
+  const drop = async (item: GroceryItem, pageY: number) => {
+    const target = sectionAt(await measureSections(), pageY);
+    setDragging(null);
+    if (target && onSetSection && target !== shownIn.get(item.id)) {
+      onSetSection(item, target);
+      return true;
+    }
+    return false;
+  };
+  // Which section each item is shown in, to compare with the drop.
+  const shownIn = useMemo(() => {
+    const map = new Map<string, Section>();
+    for (const group of props.sections ?? []) {
+      for (const item of group.items) {
+        map.set(item.id, group.section);
+      }
+    }
+    return map;
+  }, [props.sections]);
 
   const deleteSelected = () => {
     if (selection.selectedIds.length === 0) {
@@ -123,6 +197,16 @@ export default function GroceryListView(props: Props) {
       key={item.id}
       item={item}
       divider={index > 0}
+      drag={
+        canDrag
+          ? {
+              active: dragging?.id === item.id,
+              onStart: () => setDragging(item),
+              onDrop: pageY => drop(item, pageY),
+              onCancel: () => setDragging(null),
+            }
+          : undefined
+      }
       isNew={props.newItemIds.has(item.id)}
       mode={
         shopping
@@ -155,26 +239,63 @@ export default function GroceryListView(props: Props) {
         </Text>
       </View>
     );
-  } else if (shopping && props.sections) {
-    rows = props.sections.map(group => (
-      <View key={group.section}>
-        <Text
-          accessibilityRole="header"
-          style={[styles.sectionTitle, { color: colors.muted }]}
-        >
-          {group.section.toUpperCase()}
-        </Text>
-        <View
-          style={[
-            styles.list,
-            styles.sectionList,
-            { backgroundColor: colors.card },
-          ]}
-        >
-          {group.items.map(renderRow)}
-        </View>
-      </View>
-    ));
+  } else if (props.sections) {
+    const shown = new Set(props.sections.map(group => group.section));
+    // While dragging, the empty sections are offered too, after the rest,
+    // so nothing already on screen moves.
+    const empty = dragging
+      ? (props.sectionOrder ?? []).filter(section => !shown.has(section))
+      : [];
+    rows = (
+      <>
+        {props.sections.map(group => (
+          <View
+            key={group.section}
+            ref={sectionRef(group.section)}
+            testID={`section-${group.section}`}
+            style={
+              dragging && shownIn.get(dragging.id) === group.section
+                ? styles.raised
+                : undefined
+            }
+          >
+            <Text
+              accessibilityRole="header"
+              style={[styles.sectionTitle, { color: colors.muted }]}
+            >
+              {group.section.toUpperCase()}
+            </Text>
+            <View
+              style={[
+                styles.list,
+                styles.sectionList,
+                styles.visible,
+                { backgroundColor: colors.card },
+              ]}
+            >
+              {group.items.map(renderRow)}
+            </View>
+          </View>
+        ))}
+        {empty.length > 0 && (
+          <Text style={[styles.sectionTitle, { color: colors.muted }]}>
+            OR DROP IN
+          </Text>
+        )}
+        {empty.map(section => (
+          <View
+            key={section}
+            ref={sectionRef(section)}
+            testID={`section-${section}`}
+            style={[styles.dropZone, { borderColor: colors.border }]}
+          >
+            <Text style={[styles.dropText, { color: colors.muted }]}>
+              {section}
+            </Text>
+          </View>
+        ))}
+      </>
+    );
   } else {
     rows = (
       <View style={[styles.list, { backgroundColor: colors.card }]}>
@@ -188,6 +309,7 @@ export default function GroceryListView(props: Props) {
       <ScrollView
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
+        scrollEnabled={!dragging}
       >
         {!selecting && (
           <AddItemBar
@@ -202,7 +324,8 @@ export default function GroceryListView(props: Props) {
 
         {!shopping && !selecting && toBuy.length > 0 && (
           <Text style={[styles.note, { color: colors.muted }]}>
-            Tap an item to edit it. Long-press to select several.
+            Tap an item to edit it. Long-press to select several. Drag ≡ to move
+            it to another section.
           </Text>
         )}
 
@@ -258,7 +381,14 @@ export default function GroceryListView(props: Props) {
       {editing && (
         <ItemEditor
           item={editing}
-          onSave={details => props.onEdit(editing, details)}
+          section={shownIn.get(editing.id)}
+          sections={onSetSection ? props.sectionOrder : undefined}
+          onSave={(details, section) => {
+            props.onEdit(editing, details);
+            if (section && section !== shownIn.get(editing.id)) {
+              onSetSection?.(editing, section);
+            }
+          }}
           onClose={() => setEditingId(null)}
         />
       )}
@@ -279,11 +409,65 @@ export default function GroceryListView(props: Props) {
 
 type RowMode = 'normal' | 'shopping' | 'selected' | 'unselected';
 
+interface Drag {
+  /** This row is the one being dragged. */
+  active: boolean;
+  onStart: () => void;
+  /** Resolves true if the item moved, so the row need not slide back. */
+  onDrop: (pageY: number) => Promise<boolean>;
+  onCancel: () => void;
+}
+
+/**
+ * The ≡ handle: moving a finger on it drags the row. Hidden from screen
+ * readers, which set the section in the item editor instead.
+ */
+function useDragHandle(drag: Drag | undefined) {
+  const offset = useRef(new Animated.Value(0)).current;
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
+  const responder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        // Keep the gesture: the list must not scroll it away.
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => dragRef.current?.onStart(),
+        onPanResponderMove: (_event, gesture) => offset.setValue(gesture.dy),
+        onPanResponderRelease: (_event, gesture) => {
+          const current = dragRef.current;
+          if (!current) {
+            offset.setValue(0);
+            return;
+          }
+          current.onDrop(gesture.moveY).then(moved => {
+            if (moved) {
+              offset.setValue(0);
+            } else {
+              Animated.spring(offset, {
+                toValue: 0,
+                useNativeDriver: true,
+              }).start();
+            }
+          });
+        },
+        onPanResponderTerminate: () => {
+          offset.setValue(0);
+          dragRef.current?.onCancel();
+        },
+      }),
+    [offset],
+  );
+  return { offset, handlers: responder.panHandlers };
+}
+
 function ItemRow({
   item,
   divider,
   isNew,
   mode,
+  drag,
   onPress,
   onLongPress,
 }: {
@@ -291,10 +475,12 @@ function ItemRow({
   divider: boolean;
   isNew: boolean;
   mode: RowMode;
+  drag?: Drag;
   onPress: () => void;
   onLongPress: () => void;
 }) {
   const colors = useColors();
+  const handle = useDragHandle(drag);
   const selectable = mode === 'selected' || mode === 'unselected';
   const hint = {
     shopping: 'Checks the item off',
@@ -305,70 +491,93 @@ function ItemRow({
   }[mode];
 
   return (
-    <Pressable
-      accessibilityRole={selectable ? 'checkbox' : 'button'}
-      accessibilityState={selectable ? { checked: mode === 'selected' } : {}}
-      accessibilityLabel={
-        isNew ? `${item.name}, new, added by ${item.addedBy.name}` : undefined
-      }
-      accessibilityHint={hint}
-      // Screen readers have no long-press gesture; offer it as an action.
-      accessibilityActions={
-        mode === 'normal' ? [{ name: 'longpress', label: 'Select' }] : []
-      }
-      onAccessibilityAction={event => {
-        if (event.nativeEvent.actionName === 'longpress') {
-          onLongPress();
-        }
-      }}
-      onPress={onPress}
-      onLongPress={mode === 'normal' ? onLongPress : undefined}
-      style={({ pressed }) => [
-        styles.row,
-        divider && {
-          borderTopColor: colors.border,
-          borderTopWidth: StyleSheet.hairlineWidth,
-        },
-        pressed && styles.pressed,
+    <Animated.View
+      style={[
+        { transform: [{ translateY: handle.offset }] },
+        drag?.active && [styles.lifted, { backgroundColor: colors.card }],
       ]}
     >
-      {mode === 'shopping' && (
-        <View style={[styles.circle, { borderColor: colors.muted }]} />
-      )}
-      {selectable && <SelectCircle checked={mode === 'selected'} />}
-      <View style={styles.rowText}>
-        <View style={styles.nameRow}>
-          {item.quantity ? (
+      <Pressable
+        accessibilityRole={selectable ? 'checkbox' : 'button'}
+        accessibilityState={selectable ? { checked: mode === 'selected' } : {}}
+        accessibilityLabel={
+          isNew ? `${item.name}, new, added by ${item.addedBy.name}` : undefined
+        }
+        accessibilityHint={hint}
+        // Screen readers have no long-press gesture; offer it as an action.
+        accessibilityActions={
+          mode === 'normal' ? [{ name: 'longpress', label: 'Select' }] : []
+        }
+        onAccessibilityAction={event => {
+          if (event.nativeEvent.actionName === 'longpress') {
+            onLongPress();
+          }
+        }}
+        onPress={onPress}
+        onLongPress={mode === 'normal' ? onLongPress : undefined}
+        style={({ pressed }) => [
+          styles.row,
+          divider && {
+            borderTopColor: colors.border,
+            borderTopWidth: StyleSheet.hairlineWidth,
+          },
+          pressed && styles.pressed,
+        ]}
+      >
+        {mode === 'shopping' && (
+          <View style={[styles.circle, { borderColor: colors.muted }]} />
+        )}
+        {selectable && <SelectCircle checked={mode === 'selected'} />}
+        <View style={styles.rowText}>
+          <View style={styles.nameRow}>
+            {item.quantity ? (
+              <Text
+                style={[
+                  styles.itemName,
+                  styles.quantity,
+                  { color: colors.text },
+                ]}
+              >
+                {item.quantity}
+              </Text>
+            ) : null}
             <Text
-              style={[styles.itemName, styles.quantity, { color: colors.text }]}
+              style={[styles.itemName, styles.nameText, { color: colors.text }]}
             >
-              {item.quantity}
+              {item.name}
+            </Text>
+            {isNew && (
+              <View style={[styles.badge, { backgroundColor: colors.accent }]}>
+                <Text style={[styles.badgeText, { color: colors.accentText }]}>
+                  New
+                </Text>
+              </View>
+            )}
+          </View>
+          {item.note ? (
+            <Text style={[styles.itemNote, { color: colors.text }]}>
+              {item.note}
             </Text>
           ) : null}
-          <Text
-            style={[styles.itemName, styles.nameText, { color: colors.text }]}
-          >
-            {item.name}
+          <Text style={[styles.meta, { color: colors.muted }]}>
+            {item.source === 'voice' ? '🎤 ' : ''}
+            {item.addedBy.name}
           </Text>
-          {isNew && (
-            <View style={[styles.badge, { backgroundColor: colors.accent }]}>
-              <Text style={[styles.badgeText, { color: colors.accentText }]}>
-                New
-              </Text>
-            </View>
-          )}
         </View>
-        {item.note ? (
-          <Text style={[styles.itemNote, { color: colors.text }]}>
-            {item.note}
-          </Text>
-        ) : null}
-        <Text style={[styles.meta, { color: colors.muted }]}>
-          {item.source === 'voice' ? '🎤 ' : ''}
-          {item.addedBy.name}
-        </Text>
-      </View>
-    </Pressable>
+        {drag && (
+          <View
+            {...handle.handlers}
+            testID={`drag-${item.id}`}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            hitSlop={8}
+            style={styles.handle}
+          >
+            <Text style={[styles.handleText, { color: colors.muted }]}>≡</Text>
+          </View>
+        )}
+      </Pressable>
+    </Animated.View>
   );
 }
 
@@ -380,6 +589,29 @@ const styles = StyleSheet.create({
   nameText: { flexShrink: 1 },
   itemNote: { marginTop: 2, fontSize: 14, fontStyle: 'italic' },
   sectionList: { marginTop: 6 },
+  // A dragged row must show outside its section's box.
+  visible: { overflow: 'visible' },
+  raised: { zIndex: 10, elevation: 10 },
+  lifted: {
+    zIndex: 10,
+    elevation: 8,
+    borderRadius: 10,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  handle: { paddingHorizontal: 4, paddingVertical: 6 },
+  handleText: { fontSize: 22 },
+  dropZone: {
+    marginTop: 8,
+    padding: 16,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    alignItems: 'center',
+  },
+  dropText: { fontSize: 15, fontWeight: '600' },
   badge: { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 },
   badgeText: { fontSize: 12, fontWeight: '700' },
   content: { padding: 16, paddingBottom: 40 },

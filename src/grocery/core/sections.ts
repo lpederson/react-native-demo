@@ -1,4 +1,9 @@
-import type { GroceryItem, HistoryRecord } from './core/types';
+import type {
+  GroceryItem,
+  GroceryList,
+  HistoryRecord,
+  ItemDetails,
+} from './types';
 
 /** Store sections, in the order a typical store is walked. */
 export const SECTIONS = [
@@ -19,6 +24,10 @@ export const SECTIONS = [
 ] as const;
 
 export type Section = (typeof SECTIONS)[number];
+
+export function isSection(value: unknown): value is Section {
+  return SECTIONS.includes(value as Section);
+}
 
 const KEYWORDS: Record<Exclude<Section, 'Other'>, string> = {
   Produce:
@@ -123,12 +132,58 @@ export function sectionOf(name: string): Section {
   return 'Other';
 }
 
+const nameKey = (name: string) =>
+  name.trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Where people have put each item name on a list, the latest choice. */
+export type LearnedSections = Map<string, Section>;
+
+/**
+ * The sections people chose for items on this list (by dragging them),
+ * so an item added again goes where it went before. History first, oldest
+ * to newest, then the items on the list now.
+ */
+export function learnedSections(
+  list: Pick<GroceryList, 'items' | 'history'>,
+): LearnedSections {
+  const learned: LearnedSections = new Map();
+  const note = (item: ItemDetails) => {
+    if (isSection(item.section)) {
+      learned.set(nameKey(item.name), item.section);
+    }
+  };
+  for (const record of [...list.history].reverse()) {
+    if (!record.deleted) {
+      record.items.filter(item => !item.deleted).forEach(note);
+    }
+  }
+  list.items.forEach(note);
+  return learned;
+}
+
+/**
+ * The section an item is in: the one someone put it in, else where this
+ * name went before, else a guess from the name.
+ */
+export function sectionFor(
+  item: ItemDetails,
+  learned: LearnedSections = new Map(),
+): Section {
+  if (isSection(item.section)) {
+    return item.section;
+  }
+  return learned.get(nameKey(item.name)) ?? sectionOf(item.name);
+}
+
 /**
  * The order to show sections in, learned from past trips on this list:
  * where in each trip a section's items went into the cart, on average.
  * Sections never seen keep their usual place. 'Other' is always last.
  */
-export function sectionOrder(history: HistoryRecord[]): Section[] {
+export function sectionOrder(
+  history: HistoryRecord[],
+  learned: LearnedSections = new Map(),
+): Section[] {
   const totals = new Map<Section, { sum: number; count: number }>();
   for (const record of history) {
     if (record.deleted) {
@@ -141,7 +196,7 @@ export function sectionOrder(history: HistoryRecord[]): Section[] {
       continue;
     }
     items.forEach((item, index) => {
-      const section = sectionOf(item.name);
+      const section = sectionFor(item, learned);
       const total = totals.get(section) ?? { sum: 0, count: 0 };
       total.sum += index / (items.length - 1);
       total.count++;
@@ -169,10 +224,11 @@ export function sectionOrder(history: HistoryRecord[]): Section[] {
 export function groupBySection(
   items: GroceryItem[],
   order: Section[],
+  learned: LearnedSections = new Map(),
 ): { section: Section; items: GroceryItem[] }[] {
   const groups = new Map<Section, GroceryItem[]>();
   for (const item of items) {
-    const section = sectionOf(item.name);
+    const section = sectionFor(item, learned);
     groups.set(section, [...(groups.get(section) ?? []), item]);
   }
   return order

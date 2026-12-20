@@ -4,6 +4,7 @@
  * source of truth). Who may make each change is checked by the server, not
  * here.
  */
+import { isSection } from './sections';
 import type {
   GroceryAction,
   GroceryItem,
@@ -211,6 +212,7 @@ export function applyAction(
 
     case 'addItems':
     case 'deleteItem':
+    case 'setItemSection':
     case 'renameItem':
     case 'checkOff':
     case 'uncheck':
@@ -302,6 +304,25 @@ function applyItemAction(
       return items.length === list.items.length ? list : { ...list, items };
     }
 
+    case 'setItemSection': {
+      const { section } = action;
+      if (section !== '' && !isSection(section)) {
+        return list;
+      }
+      return updateItems(list, item => {
+        if (item.id !== action.id || (item.section ?? '') === section) {
+          return item;
+        }
+        const next = { ...item };
+        if (section) {
+          next.section = section;
+        } else {
+          delete next.section;
+        }
+        return next;
+      });
+    }
+
     case 'renameItem': {
       const name = cleanName(action.name);
       if (!name) {
@@ -361,6 +382,7 @@ function applyItemAction(
           name: item.name,
           ...(item.quantity && { quantity: item.quantity }),
           ...(item.note && { note: item.note }),
+          ...(item.section && { section: item.section }),
           addedBy: item.addedBy,
           addedAt: item.addedAt,
           checkedOffBy: item.checkedOff!.by,

@@ -10,7 +10,12 @@ import type {
 } from './core/types';
 import { createId } from './ids';
 import { parseItems } from './parseInput';
-import { groupBySection, sectionOrder } from './sections';
+import {
+  groupBySection,
+  learnedSections,
+  type Section,
+  sectionOrder,
+} from './core/sections';
 import { purchaseCounts, suggestItems } from './suggestions';
 import { countLabel } from './labels';
 import type { GroceryStore } from './useGroceryStore';
@@ -238,13 +243,27 @@ export function useListController(store: GroceryStore, listId: string) {
     [newItems],
   );
 
-  // In shopping mode, items by store section, in the order this list's
-  // past trips went through the store.
+  // Items by store section, in the order this list's past trips went
+  // through the store. Where people dragged items before is remembered.
   const history = list?.history;
-  const order = useMemo(() => sectionOrder(history ?? []), [history]);
+  const learned = useMemo(
+    () => learnedSections({ items: items ?? [], history: history ?? [] }),
+    [items, history],
+  );
+  const order = useMemo(
+    () => sectionOrder(history ?? [], learned),
+    [history, learned],
+  );
   const sections = useMemo(
-    () => (activeTrip ? groupBySection(groups.toBuy, order) : null),
-    [activeTrip, groups.toBuy, order],
+    () => groupBySection(groups.toBuy, order, learned),
+    [groups.toBuy, order, learned],
+  );
+
+  /** Puts an item in a section, for everyone on the list. */
+  const setSection = useCallback(
+    (item: GroceryItem, section: Section) =>
+      dispatch({ type: 'setItemSection', listId, id: item.id, section }),
+    [dispatch, listId],
   );
 
   // Things bought before, on any list, to offer while adding.
@@ -270,8 +289,11 @@ export function useListController(store: GroceryStore, listId: string) {
     shopping: activeTrip !== null,
     /** Waiting items others added during this trip, to point them out. */
     newItemIds,
-    /** Items to buy by store section while shopping; otherwise null. */
+    /** Items to buy by store section. */
     sections,
+    /** Every section, in this list's order: where items can be dropped. */
+    sectionOrder: order,
+    setSection,
     suggest,
     otherLists,
     addItems,

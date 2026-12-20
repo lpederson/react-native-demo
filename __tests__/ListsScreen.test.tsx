@@ -646,3 +646,27 @@ test('adding says which names the list already has', async () => {
   );
   await act(() => app.unmount());
 });
+
+test('items are grouped by section, and can be put in another', async () => {
+  const { app } = await render();
+  await press(app, 'Costco');
+  expect(hasText(app, 'DAIRY & EGGS')).toBe(true);
+  await press(app, 'milk');
+  await act(() =>
+    app.root
+      .find(
+        node =>
+          node.props.accessibilityRole === 'radio' &&
+          node.findAll(child => textOf(child) === 'Drinks').length > 0,
+      )
+      .props.onPress(),
+  );
+  await press(app, 'Save');
+  expect(mockStore.client.dispatch).toHaveBeenLastCalledWith({
+    type: 'setItemSection',
+    listId: 'costco',
+    id: 'milk',
+    section: 'Drinks',
+  });
+  await act(() => app.unmount());
+});

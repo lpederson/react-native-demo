@@ -514,3 +514,39 @@ describe('moving items between lists', () => {
     expect(applyAction(deleted, move(['milk']), 1)).toBe(deleted);
   });
 });
+
+describe('item sections', () => {
+  const put = (id: string, section: string): GroceryAction => ({
+    type: 'setItemSection',
+    listId: 'L',
+    id,
+    section,
+  });
+
+  test('can be set to a known section, cleared, and go into the history', () => {
+    let list = runOnList([add('milk', 'nails'), put('milk', 'Drinks')]);
+    expect(list.items[0].section).toBe('Drinks');
+    expect(list.items[1]).not.toHaveProperty('section');
+
+    list = runOnList([add('milk'), put('milk', 'Drinks'), put('milk', '')]);
+    expect(list.items[0]).not.toHaveProperty('section');
+
+    list = runOnList([
+      add('milk'),
+      put('milk', 'Drinks'),
+      checkOff('milk', 't'),
+      finish('t'),
+    ]);
+    expect(list.history[0].items[0].section).toBe('Drinks');
+  });
+
+  test('an unknown section, or no change, leaves the list as it was', () => {
+    const start = run([
+      { type: 'createList', id: 'L', name: 'Groceries', by: alex },
+      add('milk'),
+      put('milk', 'Drinks'),
+    ]);
+    expect(applyAction(start, put('milk', 'Spaceships'), 1)).toBe(start);
+    expect(applyAction(start, put('milk', 'Drinks'), 1)).toBe(start);
+  });
+});

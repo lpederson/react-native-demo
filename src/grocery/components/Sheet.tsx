@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import type { Section } from '../core/sections';
 import type { ItemDetails } from '../core/types';
 import { useColors } from '../../theme';
 
@@ -122,16 +123,24 @@ function PrimaryButton({
   );
 }
 
-/** Edits an item's name, quantity and note. */
+/** Edits an item's name, quantity, note and (with `sections`) section. */
 export function ItemEditor({
   item,
+  section: shownSection,
+  sections,
   onSave,
   onClose,
 }: {
   item: ItemDetails;
-  onSave: (details: ItemDetails) => void;
+  /** The section the item is in now. */
+  section?: Section;
+  /** The sections to choose from; without them, no choice is shown. */
+  sections?: Section[];
+  onSave: (details: ItemDetails, section?: Section) => void;
   onClose: () => void;
 }) {
+  const colors = useColors();
+  const [section, setSection] = useState(shownSection);
   const [name, setName] = useState(item.name);
   const [quantity, setQuantity] = useState(item.quantity ?? '');
   const [note, setNote] = useState(item.note ?? '');
@@ -139,39 +148,80 @@ export function ItemEditor({
     if (!name.trim()) {
       return;
     }
-    onSave({ name: name.trim(), quantity: quantity.trim(), note: note.trim() });
+    onSave(
+      { name: name.trim(), quantity: quantity.trim(), note: note.trim() },
+      section,
+    );
     onClose();
   };
   return (
     <Sheet title="Edit item" onClose={onClose}>
-      <Field
-        label="Name"
-        value={name}
-        onChangeText={setName}
-        autoFocus
-        maxLength={100}
-        returnKeyType="done"
-        onSubmitEditing={save}
-      />
-      <Field
-        label="Quantity"
-        value={quantity}
-        onChangeText={setQuantity}
-        placeholder="e.g. 2, 1 lb, 3 cans"
-        maxLength={30}
-        returnKeyType="done"
-        onSubmitEditing={save}
-      />
-      <Field
-        label="Note"
-        value={note}
-        onChangeText={setNote}
-        placeholder="e.g. the ripe ones"
-        maxLength={200}
-        returnKeyType="done"
-        onSubmitEditing={save}
-      />
-      <PrimaryButton label="Save" disabled={!name.trim()} onPress={save} />
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.form}
+      >
+        <Field
+          label="Name"
+          value={name}
+          onChangeText={setName}
+          autoFocus
+          maxLength={100}
+          returnKeyType="done"
+          onSubmitEditing={save}
+        />
+        <Field
+          label="Quantity"
+          value={quantity}
+          onChangeText={setQuantity}
+          placeholder="e.g. 2, 1 lb, 3 cans"
+          maxLength={30}
+          returnKeyType="done"
+          onSubmitEditing={save}
+        />
+        <Field
+          label="Note"
+          value={note}
+          onChangeText={setNote}
+          placeholder="e.g. the ripe ones"
+          maxLength={200}
+          returnKeyType="done"
+          onSubmitEditing={save}
+        />
+        {sections && (
+          <View style={styles.field}>
+            <Text style={[styles.label, { color: colors.muted }]}>Section</Text>
+            <View style={styles.chips}>
+              {sections.map(option => {
+                const chosen = option === section;
+                return (
+                  <Pressable
+                    key={option}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: chosen }}
+                    onPress={() => setSection(option)}
+                    style={[
+                      styles.chip,
+                      chosen
+                        ? { backgroundColor: colors.accent }
+                        : { backgroundColor: colors.card },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        { color: chosen ? colors.accentText : colors.text },
+                      ]}
+                    >
+                      {option}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        )}
+        <PrimaryButton label="Save" disabled={!name.trim()} onPress={save} />
+      </ScrollView>
     </Sheet>
   );
 }
@@ -287,6 +337,10 @@ const styles = StyleSheet.create({
   lists: { borderRadius: 10, maxHeight: 260 },
   listRow: { paddingHorizontal: 16, paddingVertical: 14 },
   listName: { fontSize: 17 },
+  form: { gap: 12 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  chip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14 },
+  chipText: { fontSize: 14 },
   disabled: { opacity: 0.4 },
   pressed: { opacity: 0.5 },
 });

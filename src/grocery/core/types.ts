@@ -17,6 +17,11 @@ export interface ItemDetails {
   quantity?: string;
   /** Anything else the shopper should know. */
   note?: string;
+  /**
+   * The store section someone put it in (one of SECTIONS). Without it, the
+   * section is guessed from the name.
+   */
+  section?: string;
 }
 
 export interface GroceryItem extends ItemDetails {
@@ -117,6 +122,8 @@ export type ListItemAction =
       items: ({ id: string } & ItemDetails)[];
     }
   | { type: 'deleteItem'; listId: string; id: string }
+  /** Puts an item in a store section; '' goes back to the guess. */
+  | { type: 'setItemSection'; listId: string; id: string; section: string }
   /**
    * Changes an item's name, and its quantity and note when given ('' clears
    * them). Who added it and when stay as they were. (Named for when only

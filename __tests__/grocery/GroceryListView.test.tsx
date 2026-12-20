@@ -1,7 +1,10 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 
-import GroceryListView from '../../src/grocery/components/GroceryListView';
+import GroceryListView, {
+  sectionAt,
+} from '../../src/grocery/components/GroceryListView';
+import { SECTIONS } from '../../src/grocery/core/sections';
 import type { GroceryItem } from '../../src/grocery/core/types';
 
 const sam = { id: 'sam', name: 'Sam' };
@@ -160,11 +163,11 @@ test('shows each item’s quantity and note', async () => {
   await act(() => app.unmount());
 });
 
-test('while shopping, items are grouped by store section', async () => {
+test('items are grouped by store section, shopping or not', async () => {
   const { app } = setup(true, {
     sections: [
       { section: 'Produce', items: [item('apples')] },
-      { section: 'Dairy & eggs', items: [item('milk'), item('eggs')] },
+      { section: 'Dairy & eggs' as const, items: [item('milk'), item('eggs')] },
     ],
   });
   expect(hasText(app, 'PRODUCE')).toBe(true);
@@ -210,4 +213,148 @@ test('without somewhere to move to, there is no Move button', async () => {
   await act(() => row(app, 'milk').props.onLongPress());
   expect(hasText(app, 'Move')).toBe(false);
   await act(() => app.unmount());
+});
+
+describe('dragging items between sections', () => {
+  const groups = {
+    sections: [
+      { section: 'Dairy & eggs' as const, items: [item('milk'), item('eggs')] },
+      { section: 'Bakery' as const, items: [item('bread')] },
+    ],
+    sectionOrder: [...SECTIONS],
+  };
+  // Where each section's box is on screen, by its testID.
+  const boxes: Record<string, [number, number]> = {
+    'section-Dairy & eggs': [100, 200],
+    'section-Bakery': [300, 100],
+    'section-Frozen': [500, 60],
+  };
+  function render(extra: Record<string, unknown> = {}) {
+    const props = {
+      toBuy: items,
+      inMyCart: [],
+      inOtherCarts: 0,
+      shopping: false,
+      newItemIds: new Set<string>(),
+      onAdd: jest.fn(() => ({ found: 0, alreadyOnList: [] })),
+      onDeleteItems: jest.fn(),
+      onEdit: jest.fn(),
+      onStartShopping: jest.fn(),
+      onFinishShopping: jest.fn(),
+      onCheckOff: jest.fn(),
+      onUncheck: jest.fn(),
+      onSetSection: jest.fn(),
+      ...groups,
+      ...extra,
+    };
+    let app!: Renderer;
+    ReactTestRenderer.act(() => {
+      app = ReactTestRenderer.create(<GroceryListView {...props} />);
+    });
+    return { app, props };
+  }
+  /**
+   * Gives each section's box a place on screen, by its testID. (Jest's
+   * stand-in View never answers measureInWindow by itself.)
+   */
+  function place(app: Renderer) {
+    for (const node of app.root.findAll(
+      n => typeof n.props.testID === 'string' && n.instance,
+    )) {
+      // Sections not listed are off screen.
+      const [y, height] = boxes[node.props.testID] ?? [-1000, 0];
+      node.instance.measureInWindow = (
+        done: (x: number, y: number, w: number, h: number) => void,
+      ) => done(0, y, 300, height);
+    }
+  }
+  /** The drag controls of an item's row; undefined if it has none. */
+  const dragOf = (app: Renderer, id: string) =>
+    app.root.find(node => node.props.item?.id === id && 'drag' in node.props)
+      .props.drag;
+
+  test('drop on another section moves the item there', async () => {
+    const { app, props } = render();
+    expect(hasText(app, 'Frozen')).toBe(false);
+    await act(() => dragOf(app, 'milk').onStart());
+    place(app);
+    // Empty sections are offered as drop places while dragging.
+    expect(hasText(app, 'Frozen')).toBe(true);
+    expect(dragOf(app, 'milk').active).toBe(true);
+
+    let moved = false;
+    await act(async () => {
+      moved = await dragOf(app, 'milk').onDrop(350);
+    });
+    expect(moved).toBe(true);
+    expect(props.onSetSection).toHaveBeenCalledWith(items[0], 'Bakery');
+    expect(hasText(app, 'Frozen')).toBe(false);
+
+    await act(() => dragOf(app, 'eggs').onStart());
+    place(app);
+    await act(() => dragOf(app, 'eggs').onDrop(520));
+    expect(props.onSetSection).toHaveBeenLastCalledWith(items[1], 'Frozen');
+    await act(() => app.unmount());
+  });
+
+  test('dropping on its own section, or nowhere, changes nothing', async () => {
+    const { app, props } = render();
+    await act(() => dragOf(app, 'milk').onStart());
+    place(app);
+    await act(async () => {
+      expect(await dragOf(app, 'milk').onDrop(150)).toBe(false);
+    });
+    await act(() => dragOf(app, 'milk').onStart());
+    place(app);
+    await act(async () => {
+      expect(await dragOf(app, 'milk').onDrop(5)).toBe(false);
+    });
+    await act(() => dragOf(app, 'milk').onStart());
+    await act(() => dragOf(app, 'milk').onCancel());
+    expect(hasText(app, 'Frozen')).toBe(false);
+    expect(props.onSetSection).not.toHaveBeenCalled();
+    await act(() => app.unmount());
+  });
+
+  test('no dragging while selecting, or without onSetSection', async () => {
+    const { app } = render();
+    await act(() => row(app, 'milk').props.onLongPress());
+    expect(dragOf(app, 'milk')).toBeUndefined();
+    await act(() => app.unmount());
+    const plain = render({ onSetSection: undefined });
+    expect(dragOf(plain.app, 'milk')).toBeUndefined();
+    await act(() => plain.app.unmount());
+  });
+
+  test('the editor can change the section too', async () => {
+    const { app, props } = render();
+    await act(() => row(app, 'bread').props.onPress());
+    const chip = (name: string) =>
+      app.root.find(
+        node =>
+          node.props.accessibilityRole === 'radio' &&
+          node.findAll(child => child.props.children === name).length > 0,
+      );
+    expect(chip('Bakery').props.accessibilityState).toEqual({ checked: true });
+    await act(() => chip('Pantry').props.onPress());
+    await act(() => button(app, 'Save').props.onPress());
+    expect(props.onEdit).toHaveBeenCalled();
+    expect(props.onSetSection).toHaveBeenCalledWith(items[2], 'Pantry');
+
+    // Saving without changing it sets nothing.
+    await act(() => row(app, 'milk').props.onPress());
+    await act(() => button(app, 'Save').props.onPress());
+    expect(props.onSetSection).toHaveBeenCalledTimes(1);
+    await act(() => app.unmount());
+  });
+
+  test('sectionAt finds the box a point is in', () => {
+    const list = [
+      { section: 'Produce' as const, y: 0, height: 50 },
+      { section: 'Frozen' as const, y: 50, height: 50 },
+    ];
+    expect(sectionAt(list, 0)).toBe('Produce');
+    expect(sectionAt(list, 50)).toBe('Frozen');
+    expect(sectionAt(list, 100)).toBeNull();
+  });
 });

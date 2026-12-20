@@ -7,10 +7,12 @@ import {
 } from '../../src/grocery/parseInput';
 import {
   groupBySection,
+  learnedSections,
+  sectionFor,
   sectionOf,
   sectionOrder,
   SECTIONS,
-} from '../../src/grocery/sections';
+} from '../../src/grocery/core/sections';
 import {
   purchaseCounts,
   suggestItems,
@@ -227,5 +229,68 @@ describe('suggestions', () => {
     expect(wordBeingTyped('milk eg')).toBe('eg');
     expect(wordBeingTyped('milk, ')).toBe('');
     expect(wordBeingTyped('')).toBe('');
+  });
+});
+
+describe('sections people chose', () => {
+  const person = { id: 'a', name: 'A' };
+  const item = (name: string, section?: string) => ({
+    id: name,
+    name,
+    source: 'text' as const,
+    addedBy: person,
+    addedAt: 0,
+    ...(section && { section }),
+  });
+  const done = (name: string, section?: string) => ({
+    id: `h-${name}`,
+    name,
+    addedBy: person,
+    addedAt: 0,
+    checkedOffBy: person,
+    checkedOffAt: 0,
+    ...(section && { section }),
+  });
+
+  test('win over the guess, and are remembered for the name', () => {
+    const learned = learnedSections({
+      items: [item('Milk', 'Drinks'), item('bread')],
+      history: [
+        // Newest first: the older trip's choice is replaced.
+        {
+          id: 't2',
+          shopper: person,
+          startedAt: 0,
+          finishedAt: 0,
+          items: [done('tea', 'Pantry')],
+        },
+        {
+          id: 't1',
+          shopper: person,
+          startedAt: 0,
+          finishedAt: 0,
+          items: [done('tea', 'Snacks'), done('gum', 'Nonsense')],
+        },
+        {
+          id: 't0',
+          shopper: person,
+          startedAt: 0,
+          finishedAt: 0,
+          items: [done('jam', 'Deli')],
+          deleted: { by: person, at: 1 },
+        },
+      ],
+    });
+    expect(sectionFor(item('milk'), learned)).toBe('Drinks');
+    expect(sectionFor(item('tea'), learned)).toBe('Pantry');
+    // An item's own section comes first; unknown values are ignored.
+    expect(sectionFor(item('tea', 'Snacks'), learned)).toBe('Snacks');
+    expect(sectionFor(item('gum', 'Nonsense'), learned)).toBe('Snacks');
+    // Deleted trips teach nothing.
+    expect(sectionFor(item('jam'), learned)).toBe('Pantry');
+    expect(sectionFor(item('bread'))).toBe('Bakery');
+
+    const groups = groupBySection([item('milk')], [...SECTIONS], learned);
+    expect(groups[0].section).toBe('Drinks');
   });
 });
