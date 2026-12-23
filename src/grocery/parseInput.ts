@@ -110,7 +110,10 @@ export function parseItems(
   for (const segment of text.split(/[,;\n]/)) {
     const words = clean(segment).split(' ').filter(Boolean);
     const lead = leadingQuantity(words);
-    if (lead && lead.used < words.length) {
+    if (lead && lead.used >= words.length) {
+      continue; // a lone quantity is not an item
+    }
+    if (lead) {
       items.push({
         name: words.slice(lead.used).join(' '),
         quantity: lead.quantity,

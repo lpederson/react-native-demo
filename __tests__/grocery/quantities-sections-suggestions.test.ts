@@ -20,9 +20,9 @@ import {
 } from '../../src/grocery/suggestions';
 
 describe('quantities in what is typed', () => {
-  test('a number goes with the word after it', () => {
-    expect(parseItems('2 milk eggs, bread')).toEqual([
-      { name: 'milk', quantity: '2' },
+  test('a leading number goes with the whole item', () => {
+    expect(parseItems('2 oat milk, eggs, bread')).toEqual([
+      { name: 'oat milk', quantity: '2' },
       { name: 'eggs' },
       { name: 'bread' },
     ]);
@@ -30,7 +30,7 @@ describe('quantities in what is typed', () => {
 
   test('units, "of", glued units and 2x', () => {
     expect(
-      parseItems('2lb apples 3 cans of beans 2x milk 1.5 kg rice'),
+      parseItems('2lb apples, 3 cans of beans, 2x milk, 1.5 kg rice'),
     ).toEqual([
       { name: 'apples', quantity: '2 lb' },
       { name: 'beans', quantity: '3 cans' },
@@ -39,13 +39,13 @@ describe('quantities in what is typed', () => {
     ]);
   });
 
-  test('x2, or a number at the end, goes with the item before it', () => {
-    expect(parseItems('milk x2 eggs 12')).toEqual([
-      { name: 'milk', quantity: '2' },
+  test('x2, or a number at the end, goes with the item', () => {
+    expect(parseItems('oat milk x2, eggs 12')).toEqual([
+      { name: 'oat milk', quantity: '2' },
       { name: 'eggs', quantity: '12' },
     ]);
-    // Only if it has none yet; a lone number is not an item.
-    expect(parseItems('2 milk 3')).toEqual([{ name: 'milk', quantity: '2' }]);
+    // A lone number is not an item.
+    expect(parseItems('2, milk')).toEqual([{ name: 'milk' }]);
     expect(parseItems('2')).toEqual([]);
   });
 });

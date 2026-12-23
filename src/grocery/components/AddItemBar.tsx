@@ -39,7 +39,7 @@ export default function AddItemBar({
   suggest,
   onAddNames,
   staples,
-  example = 'milk eggs bread',
+  example = 'milk, eggs, bread',
 }: {
   onAdd: (text: string, source: InputSource) => AddResult;
   /** Example items for the placeholder. */

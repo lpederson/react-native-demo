@@ -367,7 +367,7 @@ test('only grocery lists are grouped by section', async () => {
   expect(
     app.root.findAll(
       node =>
-        node.props.placeholder === 'Add items, e.g. screws tape lightbulbs',
+        node.props.placeholder === 'Add items, e.g. screws, tape, lightbulbs',
     ).length,
   ).toBeGreaterThan(0);
   await act(() => app.unmount());
@@ -425,7 +425,7 @@ test('a list: rename it, add, rename and delete items, and go shopping', async (
 
   const addBox = app.root.find(
     node =>
-      node.props.placeholder === 'Add items, e.g. milk eggs bread' &&
+      node.props.placeholder === 'Add items, e.g. milk, eggs, bread' &&
       node.props.onChangeText,
   );
   await act(() => addBox.props.onChangeText('bananas, apples'));
@@ -704,10 +704,10 @@ test('adding says which names the list already has', async () => {
   await press(app, 'Costco');
   const addBox = app.root.find(
     node =>
-      node.props.placeholder === 'Add items, e.g. milk eggs bread' &&
+      node.props.placeholder === 'Add items, e.g. milk, eggs, bread' &&
       node.props.onChangeText,
   );
-  await act(() => addBox.props.onChangeText('2 milk jam'));
+  await act(() => addBox.props.onChangeText('2 milk, jam'));
   await press(app, 'Add');
   expect(hasText(app, 'milk is already on the list.')).toBe(true);
   expect(mockStore.client.dispatch).toHaveBeenLastCalledWith(

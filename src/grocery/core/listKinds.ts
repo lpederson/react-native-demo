@@ -5,22 +5,22 @@ import type { GroceryList } from './types';
  * the others are plain lists. Each has an example for its add box.
  */
 export const LIST_KINDS = [
-  { id: 'grocery', label: 'Grocery', icon: '🛒', example: 'milk eggs bread' },
+  { id: 'grocery', label: 'Grocery', icon: '🛒', example: 'milk, eggs, bread' },
   {
     id: 'hardware',
     label: 'Hardware',
     icon: '🔨',
-    example: 'screws tape lightbulbs',
+    example: 'screws, tape, lightbulbs',
   },
   {
     id: 'pharmacy',
     label: 'Pharmacy',
     icon: '💊',
-    example: 'vitamins toothpaste plasters',
+    example: 'vitamins, toothpaste, plasters',
   },
-  { id: 'clothing', label: 'Clothing', icon: '👕', example: 'socks jeans' },
-  { id: 'gifts', label: 'Gifts', icon: '🎁', example: 'card wrapping ribbon' },
-  { id: 'other', label: 'Other', icon: '📝', example: 'batteries stamps' },
+  { id: 'clothing', label: 'Clothing', icon: '👕', example: 'socks, jeans' },
+  { id: 'gifts', label: 'Gifts', icon: '🎁', example: 'card, wrapping, ribbon' },
+  { id: 'other', label: 'Other', icon: '📝', example: 'batteries, stamps' },
 ] as const;
 
 export type ListKind = (typeof LIST_KINDS)[number]['id'];

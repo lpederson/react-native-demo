@@ -6,14 +6,10 @@ import {
 } from '../../src/grocery/parseInput';
 
 describe('parseItemNames', () => {
-  test('typed text splits on spaces, commas, semicolons and new lines', () => {
-    expect(parseItemNames(' milk,  eggs ;\nbread. apples   pears,, ')).toEqual([
-      'milk',
-      'eggs',
-      'bread',
-      'apples',
-      'pears',
-    ]);
+  test('typed text splits on commas, semicolons and new lines, not spaces', () => {
+    expect(
+      parseItemNames(' milk,  ice cream ;\nwhole   wheat bread.,, '),
+    ).toEqual(['milk', 'ice cream', 'whole wheat bread']);
   });
 
   test('spoken text splits only on separators, keeping names whole', () => {

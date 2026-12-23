@@ -40,7 +40,7 @@ interface Props {
   /** Puts an item in another section (dragged there, or in the editor). */
   onSetSection?: (item: GroceryItem, section: Section) => void;
   onAdd: (text: string, source: InputSource) => AddResult;
-  /** Example items for the add box, e.g. "milk eggs bread". */
+  /** Example items for the add box, e.g. "milk, eggs, bread". */
   addExample?: string;
   suggest?: (query: string) => string[];
   onAddNames?: (names: string[]) => AddResult;
