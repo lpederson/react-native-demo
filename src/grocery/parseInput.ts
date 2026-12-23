@@ -86,19 +86,21 @@ function leadingQuantity(
   return { quantity: number, used: 1 };
 }
 
-/** "milk x2" or "eggs 12": a quantity after a name, for typed text. */
-function trailingQuantity(word: string): string | null {
-  return TIMES_AFTER.exec(word)?.[1] ?? (DIGITS.test(word) ? word : null);
+/** "x2" after a name; typed text also takes a bare number: "eggs 12". */
+function trailingQuantity(word: string, source: InputSource): string | null {
+  const times = TIMES_AFTER.exec(word)?.[1];
+  if (times) {
+    return times;
+  }
+  return source === 'text' && DIGITS.test(word) ? word : null;
 }
 
 /**
- * Splits text into items, each with its quantity if one was given.
- *
- * Typed text has one item per word, comma, semicolon or line; a number goes
- * with the word after it: "2 milk eggs, bread" -> milk (2), eggs, bread.
- * Spoken text (already comma-separated by transcriptToDraft) splits only on
- * those separators, so "ice cream" stays one item, and "3 cans of beans"
- * becomes beans (3 cans).
+ * Splits text into items on commas, semicolons and new lines, so "ice cream"
+ * stays one item. A quantity can lead ("2 milk", "3 cans of beans") or, after
+ * a name, be "x2" ("milk x2"); typed text also takes a bare trailing number
+ * ("eggs 12"). Spoken text arrives already comma-separated by
+ * transcriptToDraft.
  */
 export function parseItems(
   text: string,
@@ -107,40 +109,23 @@ export function parseItems(
   const items: ItemDetails[] = [];
   for (const segment of text.split(/[,;\n]/)) {
     const words = clean(segment).split(' ').filter(Boolean);
-    if (source === 'voice') {
-      const lead = leadingQuantity(words);
-      const name = (lead ? words.slice(lead.used) : words).join(' ');
-      const trailing = !lead && /^(.+?)\s*[x×]\s*(\d+)$/i.exec(name);
-      if (trailing) {
-        items.push({ name: trailing[1], quantity: trailing[2] });
-      } else if (name) {
-        items.push(lead ? { name, quantity: lead.quantity } : { name });
-      }
+    const lead = leadingQuantity(words);
+    if (lead && lead.used < words.length) {
+      items.push({
+        name: words.slice(lead.used).join(' '),
+        quantity: lead.quantity,
+      });
       continue;
     }
-    let i = 0;
-    while (i < words.length) {
-      const lead = TIMES_AFTER.test(words[i])
-        ? null
-        : leadingQuantity(words.slice(i));
-      const nameAt = i + (lead?.used ?? 0);
-      if (lead && nameAt < words.length) {
-        items.push({ name: clean(words[nameAt]), quantity: lead.quantity });
-        i = nameAt + 1;
-        continue;
-      }
-      const last = items[items.length - 1];
-      const after = trailingQuantity(words[i]);
-      if (after !== null && last && !last.quantity) {
-        // "eggs 12", "milk x2": the number belongs to the item before it.
-        last.quantity = after;
-      } else if (after === null) {
-        const name = clean(words[i]);
-        if (name) {
-          items.push({ name });
-        }
-      }
-      i++;
+    const last = words[words.length - 1];
+    const after =
+      words.length > 1 && last !== undefined
+        ? trailingQuantity(last, source)
+        : null;
+    if (after !== null) {
+      items.push({ name: words.slice(0, -1).join(' '), quantity: after });
+    } else if (words.length > 0) {
+      items.push({ name: words.join(' ') });
     }
   }
   return items;
